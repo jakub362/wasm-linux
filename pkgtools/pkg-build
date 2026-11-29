@@ -191,7 +191,8 @@ wl_kde_build() {
 	wl_cmake -DQT_HOST_PATH="$WL_HOST/qt6" -DKF6_HOST_TOOLING="$WL_HOST/kf6/lib/cmake" \
 		-DBUILD_TESTING=OFF -DBUILD_QCH=OFF \
 		-DBUILD_PYTHON_BINDINGS=OFF -DBUILD_DESIGNERPLUGIN=OFF -DKDE_INSTALL_USE_QT_SYS_PATHS=ON \
-		-DCMAKE_DISABLE_FIND_PACKAGE_KF6DocTools=ON "$@"
+		-DCMAKE_DISABLE_FIND_PACKAGE_KF6DocTools=ON \
+		-DZLIB_INCLUDE_DIR="$WL_DEPS/usr/include/zlib" -DZLIB_LIBRARY="$WL_DEPS/usr/lib/libz.a" "$@"
 }
 wl_kde() {
 	wl_kde_build "$@" || return 1

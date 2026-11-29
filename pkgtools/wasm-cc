@@ -30,6 +30,8 @@ for a in "$@"; do
 		-Wl,--version-script,*|-Wl,--version-script=*) continue ;;
 		# Nor ELF dynamic tags (KDE's CMake settings add this one).
 		-Wl,--enable-new-dtags|-Wl,--disable-new-dtags) continue ;;
+		# Undefined symbols are imports here (KDE's CMake settings add this one).
+		-Wl,--no-undefined) continue ;;
 	esac
 	set -- "$@" "$a"
 done
