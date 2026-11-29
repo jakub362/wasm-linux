@@ -1,0 +1,11 @@
+name=kguiaddons
+version=6.32.0
+kind=lib
+desc="KDE additions to QtGui"
+makedepends="extra-cmake-modules kf6-host-tools qtbase wayland wayland-protocols plasma-wayland-protocols"
+source="https://download.kde.org/stable/frameworks/6.32/kguiaddons-6.32.0.tar.xz|ea1bf879d181e498d1786451234a0e58827f35cfb4c667661412cd551741e81a"
+
+build() {
+	wl_kde \
+		-DWITH_X11=OFF -DWITH_WAYLAND=ON -DBUILD_GEO_SCHEME_HANDLER=OFF
+}

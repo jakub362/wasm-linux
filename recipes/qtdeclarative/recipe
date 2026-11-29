@@ -1,0 +1,20 @@
+# Qt QML and Qt Quick for Wasm Linux (static). No JIT (WebAssembly code can't be
+# generated at runtime here; QML runs in the interpreter and as ahead-of-time
+# compiled C++), no OpenGL: Qt Quick draws with its software renderer
+# (QT_QUICK_BACKEND=software). Basic and Fusion Quick Controls styles only.
+name=qtdeclarative
+version=6.12.1
+kind=lib
+desc="Qt 6 QML and Quick modules (static)"
+makedepends="qtbase qtsvg qt6-host-declarative"
+source="https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtdeclarative-everywhere-src-6.12.1.tar.xz|91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc"
+
+build() {
+	wl_qt_module -DFEATURE_qml_jit=OFF -DFEATURE_qml_ssl=OFF \
+		-DFEATURE_qml_debug=OFF -DFEATURE_qml_profiler=OFF -DFEATURE_qml_preview=OFF \
+		-DFEATURE_qml_designsupport=OFF -DFEATURE_qmlcontextpropertydump=OFF \
+		-DFEATURE_quick_designer=OFF -DFEATURE_quick_particles=OFF -DFEATURE_quick_vectorimage=OFF \
+		-DFEATURE_qml_xmllistmodel=OFF -DFEATURE_quickcontrols2_imagine=OFF -DFEATURE_quickcontrols2_material=OFF \
+		-DFEATURE_quickcontrols2_universal=OFF -DFEATURE_quickcontrols2_fluentwinui3=OFF -DFEATURE_quickcontrols2_stylekit=OFF \
+		-DFEATURE_quickcontrols2_macos=OFF -DFEATURE_quickcontrols2_ios=OFF -DFEATURE_quickcontrols2_windows=OFF
+}

@@ -1,0 +1,29 @@
+# KWin, KDE Plasma's Wayland compositor, on its own (no Plasma shell). It
+# composites with QPainter on the kernel's DRM device (no GPU here) and takes
+# input through libinput. startkwin starts it on the Screen tab.
+name=kwin
+version=6.8.3
+mode=native
+desc="KWin, KDE's Wayland compositor (no Plasma, software rendering); run: startkwin qt-demo"
+depends="xkb-data,libinput,fonts-dejavu,dbus"
+makedepends="qtbase qtsvg qtdeclarative extra-cmake-modules kf6-host-tools plasma-wayland-protocols wayland wayland-protocols libinput libdrm libdisplay-info libxcvt lcms2 libepoxy gfx-stubs hwdata xkbcommon kcoreaddons kconfig ki18n kguiaddons kcolorscheme kwindowsystem kcrash kdbusaddons kglobalaccel kpackage kservice kwidgetsaddons kidletime kdecoration"
+source="https://download.kde.org/stable/plasma/6.8.3/kwin-6.8.3.tar.xz|fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc"
+
+build() {
+	patch -p1 < "$recipedir/0001-Build-for-Wasm-Linux.patch" || return 1
+	# KWin generates code with its own Wayland scanner, which runs on the build machine.
+	(cd src/wayland/tools && wl_host_cmake "$PWD/_host/inst" -DECM_DIR="$WL_DEPS/usr/share/ECM/cmake") || return 1
+	wl_kde_build -DQTWAYLANDSCANNER_KDE_EXECUTABLE="$PWD/src/wayland/tools/_host/qtwaylandscanner_kde" \
+		-DKWIN_BUILD_ALL_PLUGINS=OFF -DKWIN_BUILD_X11=OFF -DKWIN_BUILD_KCMS=OFF -DKWIN_BUILD_DECORATIONS=OFF \
+		-DKWIN_BUILD_NOTIFICATIONS=OFF -DKWIN_BUILD_SCREENLOCKER=OFF -DKWIN_BUILD_TABBOX=OFF \
+		-DKWIN_BUILD_GLOBALSHORTCUTS=OFF -DKWIN_BUILD_RUNNERS=OFF -DKWIN_BUILD_OVERVIEW=OFF \
+		-DKWIN_BUILD_ACTIVITIES=OFF -DKWIN_BUILD_EIS=OFF -DKWIN_BUILD_QACCESSIBILITYCLIENT=OFF \
+		-DKWIN_BUILD_GAMECONTROLLER=OFF
+}
+
+package() {
+	install -Dm755 _build/bin/kwin_wayland "$pkgdir/usr/bin/kwin_wayland" || return 1
+	install -Dm755 "$recipedir/startkwin" "$pkgdir/usr/bin/startkwin" || return 1
+	# Function names are most of the binary; WL_KEEP_NAMES=1 keeps them for stack traces.
+	[ "${WL_KEEP_NAMES:-0}" = 1 ] || "$REAL_LLVM/llvm-objcopy" --remove-section=name "$pkgdir/usr/bin/kwin_wayland"
+}

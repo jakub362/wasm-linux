@@ -1,0 +1,11 @@
+name=kconfig
+version=6.32.0
+kind=lib
+desc="KDE configuration system"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative"
+source="https://download.kde.org/stable/frameworks/6.32/kconfig-6.32.0.tar.xz|5ec91eeb6b02db8a8c2e31e3ffdd85165bfa815729a45ca11922369098fd3fcf"
+
+build() {
+	wl_kde \
+		-DKCONFIG_USE_QML=ON
+}

@@ -23,7 +23,15 @@
 # Helpers for recipes: wl_meson [options] (configure + build with the cross
 # file), wl_meson_install [destdir] (default $WL_DEPS), wl_host_meson (a build
 # for the build machine, installed into $WL_HOST, for tools like
-# wayland-scanner). $WL_HOST/bin is on PATH.
+# wayland-scanner). $WL_HOST/bin is on PATH. CMake: wl_cmake [options] and
+# wl_cmake_install [destdir]; wl_host_cmake PREFIX [options] (build machine);
+# wl_qt_module (a Qt module against the qtbase recipe); wl_kde / wl_kde_build
+# (KDE Frameworks and Plasma, with ECM and the host tools from kf6-host-tools).
+# wl_fetch "URL|SHA256" downloads one more file and prints its path. Sources
+# can be .tar.*, .zip or .deb archives.
+#
+# pkg-build all keeps going when a recipe fails and lists the failures at the
+# end; recipes named in WL_ALLOW_FAIL (space separated) may fail.
 
 set -euo pipefail
 
@@ -45,6 +53,7 @@ export REAL_LLVM="$LW_INSTALL/llvm/bin"
 REPO="$WL_OUT/repo"
 WORK="$WL_OUT/work"
 DL="$WL_OUT/downloads"
+export DL
 export WL_DEPS="$WL_OUT/deps"
 export WL_HOST="$WL_OUT/host"
 export WL_JOBS
@@ -149,6 +158,45 @@ wl_cmake() {
 }
 
 # wl_cmake_install [destdir]: install the CMake build (default: into the staging sysroot).
+# One more source file for a recipe: wl_fetch URL|SHA256 prints its cached path.
+wl_fetch() {
+	local url="${1%%|*}" sum="${1#*|}" file
+	file="$DL/$(basename "$url")"
+	[ -f "$file" ] || curl -fsSL -o "$file" "$url" || return 1
+	echo "$sum  $file" | sha256sum -c --quiet - >&2 || return 1
+	echo "$file"
+}
+# wl_host_cmake PREFIX [options]: build and install a CMake project for the build machine
+# (Qt host modules, KDE host tools). Finds the host Qt and host KDE tools.
+wl_host_cmake() {
+	local prefix="$1"; shift
+	env -u CC -u CXX -u CFLAGS -u CXXFLAGS -u LDFLAGS -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
+		cmake -G Ninja -S . -B _host -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_PREFIX_PATH="$WL_HOST/qt6;$WL_HOST/kf6" -DCMAKE_INSTALL_RPATH="$WL_HOST/qt6/lib;$WL_HOST/kf6/lib" \
+		-DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DQT_GENERATE_SBOM=OFF "$@" || return 1
+	env -u CC -u CXX ninja -C _host -j"$WL_JOBS" || return 1
+	ninja -C _host install
+}
+# A Qt module (qtsvg, qtdeclarative...) for Wasm Linux, static, against the qtbase recipe.
+wl_qt_module() {
+	wl_cmake -DQT_HOST_PATH="$WL_HOST/qt6" -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF \
+		-DQT_GENERATE_SBOM=OFF "$@" || return 1
+	wl_cmake_install
+}
+# KDE Frameworks and Plasma libraries: CMake with ECM, static, no tests/docs/translations.
+# Host tools (kconfig_compiler) come from $WL_HOST/kf6 (recipe kf6-host-tools).
+# wl_kde_build configures and builds; wl_kde also installs into $WL_DEPS (libraries).
+wl_kde_build() {
+	rm -rf po poqm
+	wl_cmake -DQT_HOST_PATH="$WL_HOST/qt6" -DKF6_HOST_TOOLING="$WL_HOST/kf6/lib/cmake" \
+		-DBUILD_TESTING=OFF -DBUILD_QCH=OFF \
+		-DBUILD_PYTHON_BINDINGS=OFF -DBUILD_DESIGNERPLUGIN=OFF -DKDE_INSTALL_USE_QT_SYS_PATHS=ON \
+		-DCMAKE_DISABLE_FIND_PACKAGE_KF6DocTools=ON "$@"
+}
+wl_kde() {
+	wl_kde_build "$@" || return 1
+	wl_cmake_install
+}
 wl_cmake_install() {
 	DESTDIR="${1:-$WL_DEPS}" ninja -C _build install
 }
@@ -179,7 +227,7 @@ wl_configure() {
 	./configure --host=wasm32-unknown-linux-musl --build="$(gcc -dumpmachine)" \
 		--prefix=/usr --libdir=/usr/lib --enable-static --disable-shared "$@"
 }
-export -f wl_meson wl_meson_install wl_host_meson wl_configure wl_cmake wl_cmake_install
+export -f wl_meson wl_meson_install wl_host_meson wl_configure wl_cmake wl_cmake_install wl_fetch wl_kde wl_kde_build wl_host_cmake wl_qt_module
 
 fetch_source() {
 	local src="$1" dest="$2"
@@ -207,6 +255,7 @@ fetch_source() {
 			mkdir -p "$dest"
 			case "$file" in
 				*.zip) (cd "$dest" && unzip -q "$file") ;;
+				*.deb) (cd "$dest" && ar x "$file" && tar -xf data.tar.* && rm -f data.tar.* control.tar.* debian-binary) ;;
 				*) tar -xf "$file" -C "$dest" ;;
 			esac
 			# Use the single top-level folder if there is one.
@@ -319,7 +368,8 @@ cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
 	pkg)   [ $# -gt 0 ] || die "usage: pkg-build pkg <recipe-dir>..."; for r in "$@"; do build_pkg "$r"; done; make_index ;;
-	all)   for r in "$WL_HOME"/recipes/*/; do
+	all)   failed=""
+		for r in "$WL_HOME"/recipes/*/; do
 			# Libraries that are built already (same version) are kept: Qt takes an hour.
 			# WL_REBUILD_LIBS=1 rebuilds them too.
 			n=$(sed -n 's/^name=//p' "$r/recipe"); v=$(sed -n 's/^version=//p' "$r/recipe")
@@ -328,8 +378,16 @@ case "$cmd" in
 				log "$n $v: built already"
 				continue
 			fi
-			build_pkg "$r"
-		done; make_index ;;
+			# Keep going: one broken recipe shouldn't stop the others.
+			# WL_ALLOW_FAIL lists recipes whose failure is reported but not fatal (work in progress).
+			if ! build_pkg "$r"; then
+				case " ${WL_ALLOW_FAIL:-} " in
+					*" $n "*) log "$n failed (allowed: WL_ALLOW_FAIL)" ;;
+					*) failed="$failed $n" ;;
+				esac
+			fi
+		done; make_index
+		[ -z "$failed" ] || die "these recipes failed:$failed" ;;
 	index) make_index ;;
 	image) make_image ;;
 	env)   toolchain_env; env | grep -E '^(CC|AR|RANLIB|CFLAGS|LDFLAGS|X86_CC|WL_SYSROOT|REAL_LLVM)=' ;;

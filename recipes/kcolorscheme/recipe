@@ -1,0 +1,10 @@
+name=kcolorscheme
+version=6.32.0
+kind=lib
+desc="KDE colour schemes"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kconfig kguiaddons ki18n"
+source="https://download.kde.org/stable/frameworks/6.32/kcolorscheme-6.32.0.tar.xz|235c73afa46669c41cbe2e3a14c5a6ae1f8ad8cbb386b3f65261f65449d2b915"
+
+build() {
+	wl_kde
+}

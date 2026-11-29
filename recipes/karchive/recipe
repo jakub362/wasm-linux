@@ -1,0 +1,11 @@
+name=karchive
+version=6.32.0
+kind=lib
+desc="KDE archive (zip, tar) library"
+makedepends="extra-cmake-modules kf6-host-tools qtbase zlib"
+source="https://download.kde.org/stable/frameworks/6.32/karchive-6.32.0.tar.xz|30687d9be0aea05a4ef887212abd91d7c4337cb9f166610f98eac2b01407fb1f"
+
+build() {
+	wl_kde \
+		-DWITH_BZIP2=OFF -DWITH_LIBLZMA=OFF -DWITH_OPENSSL=OFF -DWITH_LIBZSTD=OFF
+}

@@ -1,0 +1,14 @@
+# Hardware identification data; KWin uses pnp.ids for monitor vendor names.
+name=hwdata
+version=0.413
+kind=lib
+desc="Hardware ID databases (monitor vendor names)"
+source="https://deb.debian.org/debian/pool/main/h/hwdata/hwdata_0.413.orig.tar.gz|772e07c9a2f889e7c6e244a788444c93f02256839bf3d1966e81383fffcebbaa"
+
+build() {
+	./configure --prefix=/usr --datadir=/usr/share
+}
+
+package() {
+	make install DESTDIR="$WL_DEPS"
+}

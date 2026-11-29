@@ -5,6 +5,9 @@ name=qt6-host
 version=6.12.1
 kind=lib
 desc="Qt 6 tools for the build machine"
+# qtwaylandscanner (the Wayland platform plugin needs it) is built when the
+# build machine's wayland-scanner (recipe wayland) is there.
+makedepends="wayland"
 source="https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz|cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53"
 
 build() {
@@ -14,7 +17,7 @@ build() {
 		-DCMAKE_INSTALL_PREFIX="$WL_HOST/qt6" -DCMAKE_BUILD_TYPE=Release \
 		-DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF -DQT_GENERATE_SBOM=OFF \
 		-DINPUT_opengl=no -DFEATURE_xcb=OFF -DFEATURE_xlib=OFF -DFEATURE_vulkan=OFF \
-		-DFEATURE_sql=OFF -DFEATURE_printsupport=OFF \
+		-DFEATURE_sql=OFF -DFEATURE_printsupport=OFF -DFEATURE_qtwaylandscanner=ON \
 		|| return 1
 	env -u CC -u CXX ninja -C _host -j"$WL_JOBS" || return 1
 	ninja -C _host install || return 1

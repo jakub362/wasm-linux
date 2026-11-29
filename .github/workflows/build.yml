@@ -38,7 +38,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q cmake ninja-build pkg-config patch python3 python3-pip build-essential \
             flex bison bc rsync cpio gzip unzip curl libexpat1-dev xkb-data hwdata
-          pip install --user --break-system-packages "meson>=1.4"
+          pip install --user --break-system-packages "meson>=1.4" "cmake==3.31.6"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Restore the LLVM toolchain
@@ -76,10 +76,14 @@ jobs:
 
       - name: Build packages
         id: packages
+        # KWin is being ported: its build may fail without failing the run.
+        env:
+          WL_ALLOW_FAIL: kwin
         run: ./build.sh packages
 
+      # Saved after a failed build too: the libraries that did build are kept.
       - name: Save built libraries
-        if: always() && steps.packages.outcome == 'success'
+        if: always() && steps.packages.outcome != 'skipped'
         uses: actions/cache/save@v4
         with:
           path: |

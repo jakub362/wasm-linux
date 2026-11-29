@@ -1,0 +1,11 @@
+# Qt SVG for Wasm Linux (static): SVG images and icons.
+name=qtsvg
+version=6.12.1
+kind=lib
+desc="Qt 6 SVG module (static)"
+makedepends="qtbase"
+source="https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtsvg-everywhere-src-6.12.1.tar.xz|6a7157a9a0556a129ae6582c7fbe57a0d6c0b83083cfcbd38d5d4a93b30c46e1"
+
+build() {
+	wl_qt_module
+}

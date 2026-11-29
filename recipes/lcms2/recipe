@@ -1,0 +1,13 @@
+name=lcms2
+version=2.19.1
+kind=lib
+desc="Little CMS colour management (KWin colour profiles)"
+source="https://deb.debian.org/debian/pool/main/l/lcms2/lcms2_2.19.1.orig.tar.gz|bfc54f7bab59fbc921012014a8032e4cba4abd46db47d46b76416a8c0b2815c8"
+
+build() {
+	wl_meson -Dtests=disabled -Djpeg=disabled -Dtiff=disabled -Dutils=false
+}
+
+package() {
+	wl_meson_install
+}

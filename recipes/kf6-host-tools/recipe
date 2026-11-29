@@ -1,0 +1,23 @@
+# KDE tools for the build machine: kconfig_compiler (turns .kcfg files into C++).
+# Installed into $WL_HOST/kf6; KDE recipes find it with KF6_HOST_TOOLING.
+# kpackagetool6 is only listed (KWin's scripted effects need it at install
+# time, and those aren't built here), so it is a stub that does nothing.
+name=kf6-host-tools
+version=6.32.0
+kind=lib
+desc="KDE Frameworks tools for the build machine"
+makedepends="qt6-host extra-cmake-modules"
+source="https://download.kde.org/stable/frameworks/6.32/kconfig-6.32.0.tar.xz|5ec91eeb6b02db8a8c2e31e3ffdd85165bfa815729a45ca11922369098fd3fcf"
+
+build() {
+	rm -rf po poqm
+	wl_host_cmake "$WL_HOST/kf6" -DECM_DIR="$WL_DEPS/usr/share/ECM/cmake" \
+		-DBUILD_TESTING=OFF -DBUILD_QCH=OFF -DKCONFIG_USE_GUI=OFF -DKCONFIG_USE_QML=OFF -DUSE_DBUS=OFF || return 1
+	local d="$WL_HOST/kf6/lib/cmake/KF6Package"
+	mkdir -p "$d" && cat > "$d/KF6PackageToolsTargets.cmake" <<'CM'
+if(NOT TARGET KF6::kpackagetool6)
+    add_executable(KF6::kpackagetool6 IMPORTED)
+    set_target_properties(KF6::kpackagetool6 PROPERTIES IMPORTED_LOCATION /bin/true)
+endif()
+CM
+}

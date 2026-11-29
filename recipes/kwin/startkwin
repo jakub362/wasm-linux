@@ -1,0 +1,20 @@
+#!/bin/sh
+# startkwin [program]: start KWin (KDE's Wayland compositor, without Plasma) on
+# the Screen tab and run program in it (default: qt-demo). Log: /tmp/kwin.log
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+
+# KWin and KDE programs talk over D-Bus: start a session bus if there is none.
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
+	export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+	if [ ! -S "$XDG_RUNTIME_DIR/bus" ]; then
+		dbus-daemon --session --nofork --nopidfile --address="$DBUS_SESSION_BUS_ADDRESS" 2>/tmp/dbus.log &
+		i=0
+		while [ ! -S "$XDG_RUNTIME_DIR/bus" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+	fi
+fi
+
+# No GPU: composite with QPainter into DRM dumb buffers. No logind: KWin opens
+# /dev/dri/card0 and /dev/input/* itself. Qt Quick draws in software.
+export KWIN_COMPOSE=Q QT_QUICK_BACKEND=software XDG_SESSION_TYPE=wayland
+exec kwin_wayland --drm --no-lockscreen --no-global-shortcuts --exit-with-session="${1:-qt-demo}" 2>/tmp/kwin.log

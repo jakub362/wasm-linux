@@ -1,0 +1,12 @@
+name=kcrash
+version=6.32.0
+kind=lib
+desc="KDE crash handling"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kcoreaddons"
+source="https://download.kde.org/stable/frameworks/6.32/kcrash-6.32.0.tar.xz|fe627df1797fa92a24e53a7f33de07111c7556070028d39f258035a0c3bdb5df"
+
+build() {
+	sed -i 's/find_package(Qt6Test \${REQUIRED_QT_VERSION} CONFIG REQUIRED)//' CMakeLists.txt
+	wl_kde \
+		-DWITH_X11=OFF
+}

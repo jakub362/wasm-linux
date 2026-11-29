@@ -1,0 +1,14 @@
+name=zlib
+version=1.3.1
+kind=lib
+desc="zlib compression library"
+source="https://zlib.net/fossils/zlib-1.3.1.tar.gz|9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+
+build() {
+	CHOST=wasm32 ./configure --static --prefix=/usr --libdir=/usr/lib || return 1
+	make -j"$WL_JOBS" libz.a
+}
+
+package() {
+	make install DESTDIR="$WL_DEPS"
+}

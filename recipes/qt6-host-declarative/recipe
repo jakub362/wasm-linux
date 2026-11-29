@@ -1,0 +1,18 @@
+# Qt QML for the build machine: qmlcachegen, qmltyperegistrar, qmlimportscanner
+# and the other tools that building QML code runs. Installed into $WL_HOST/qt6.
+name=qt6-host-declarative
+version=6.12.1
+kind=lib
+desc="Qt QML tools for the build machine"
+makedepends="qt6-host qt6-host-shadertools"
+source="https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtdeclarative-everywhere-src-6.12.1.tar.xz|91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc"
+
+build() {
+	wl_host_cmake "$WL_HOST/qt6" \
+		-DFEATURE_qml_debug=OFF -DFEATURE_qml_profiler=OFF -DFEATURE_qml_preview=OFF \
+		-DFEATURE_qml_designsupport=OFF -DFEATURE_qmlcontextpropertydump=OFF \
+		-DFEATURE_quick_designer=OFF -DFEATURE_quick_particles=OFF -DFEATURE_quick_vectorimage=OFF \
+		-DFEATURE_qml_xmllistmodel=OFF -DFEATURE_quickcontrols2_imagine=OFF -DFEATURE_quickcontrols2_material=OFF \
+		-DFEATURE_quickcontrols2_universal=OFF -DFEATURE_quickcontrols2_fluentwinui3=OFF -DFEATURE_quickcontrols2_stylekit=OFF \
+		-DFEATURE_quickcontrols2_macos=OFF -DFEATURE_quickcontrols2_ios=OFF -DFEATURE_quickcontrols2_windows=OFF
+}

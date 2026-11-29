@@ -1,0 +1,12 @@
+# Qt Shader Tools for the build machine: qsb, which the Qt Quick build runs to
+# compile its shaders. Installed into $WL_HOST/qt6 next to qt6-host.
+name=qt6-host-shadertools
+version=6.12.1
+kind=lib
+desc="Qt Shader Tools for the build machine (qsb)"
+makedepends="qt6-host"
+source="https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtshadertools-everywhere-src-6.12.1.tar.xz|f8c5b9c91eca0927198918c537d1b4d515f96dc9a3b178a88a1ff1d2f85c7877"
+
+build() {
+	wl_host_cmake "$WL_HOST/qt6"
+}

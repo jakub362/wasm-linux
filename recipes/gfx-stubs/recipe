@@ -1,0 +1,61 @@
+# EGL, gbm and Vulkan for a machine without a GPU: the headers (Mesa 26.3.1,
+# Vulkan 1.4.363 from Debian's libvulkan-dev, incl. the C++ bindings) and
+# libraries whose every function reports failure (gen-stubs.py). KWin is built
+# against all three but renders with QPainter here.
+name=gfx-stubs
+version=1.0
+kind=lib
+desc="EGL/gbm/Vulkan headers and failing stub libraries (no GPU)"
+source=""
+
+build() {
+	local mesa vk inc="$WL_DEPS/usr/include" lib="$WL_DEPS/usr/lib" pc="$WL_DEPS/usr/lib/pkgconfig" s
+	mesa=$(wl_fetch "https://archive.mesa3d.org/mesa-26.3.1.tar.xz|4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961") || return 1
+	vk=$(wl_fetch "https://deb.debian.org/debian/pool/main/v/vulkan-loader/libvulkan-dev_1.4.363.0-1_amd64.deb|518e000aa44620ed45e3c842b81488e019b9794e234746366ece31f01221702c") || return 1
+	tar -xJf "$mesa" --strip-components=1 mesa-26.3.1/include/EGL mesa-26.3.1/include/KHR \
+		mesa-26.3.1/src/gbm/main/gbm.h || return 1
+	ar x "$vk" && tar -xf data.tar.xz ./usr/include || return 1
+
+	mkdir -p "$inc" "$lib" "$pc"
+	cp -r include/EGL include/KHR usr/include/vulkan "$inc/" && cp src/gbm/main/gbm.h "$inc/" || return 1
+	[ -d usr/include/vk_video ] && cp -r usr/include/vk_video "$inc/"
+
+	{ echo "#include <EGL/egl.h>"; python3 "$recipedir/gen-stubs.py" egl include/EGL/egl.h -Iinclude -DEGL_NO_X11; } > egl.c || return 1
+	{ echo "#include <gbm.h>"; python3 "$recipedir/gen-stubs.py" gbm_ src/gbm/main/gbm.h; } > gbm.c || return 1
+	{ echo "#include <vulkan/vulkan_core.h>"; python3 "$recipedir/gen-stubs.py" vk usr/include/vulkan/vulkan_core.h -Iusr/include; } > vulkan.c || return 1
+	for s in egl:EGL gbm:gbm vulkan:vulkan; do
+		$CC $CFLAGS -c "${s%%:*}.c" -o "${s%%:*}.o" -I"$inc" || return 1
+		$AR rcs "$lib/lib${s#*:}.a" "${s%%:*}.o" || return 1
+	done
+
+	cat > "$pc/egl.pc" <<PC
+prefix=/usr
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+Name: egl
+Description: EGL stub (no GPU)
+Version: 1.5
+Libs: -L\${libdir} -lEGL
+Cflags: -I\${includedir}
+PC
+	cat > "$pc/gbm.pc" <<PC
+prefix=/usr
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+Name: gbm
+Description: gbm stub (no GPU)
+Version: 26.3.1
+Libs: -L\${libdir} -lgbm
+Cflags: -I\${includedir}
+PC
+	cat > "$pc/vulkan.pc" <<PC
+prefix=/usr
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+Name: Vulkan-Loader
+Description: Vulkan stub (no GPU)
+Version: 1.4.363
+Libs: -L\${libdir} -lvulkan
+Cflags: -I\${includedir}
+PC
+}

@@ -1,0 +1,15 @@
+name=libxcvt
+version=0.1.3
+kind=lib
+desc="VESA CVT display mode calculation (KWin)"
+source="https://www.x.org/releases/individual/lib/libxcvt-0.1.3.tar.xz|a929998a8767de7dfa36d6da4751cdbeef34ed630714f2f4a767b351f2442e01"
+
+build() {
+	# Its meson file always makes a shared library; Wasm Linux links statically.
+	sed -i 's/shared_library(/library(/' lib/meson.build
+	wl_meson
+}
+
+package() {
+	wl_meson_install
+}

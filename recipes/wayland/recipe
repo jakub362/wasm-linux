@@ -21,4 +21,18 @@ package() {
 	"$AR" rs "$WL_DEPS/usr/lib/libwayland-client.a" "$t"/*.o || return 1
 	"$AR" rs "$WL_DEPS/usr/lib/libwayland-server.a" "$t"/*.o || return 1
 	rm -rf "$t"
+	# Cross builds look up wayland.xml through the target's pkg-config (ECM's
+	# FindWayland): the protocol file and a wayland-scanner.pc that points at
+	# the build machine's scanner.
+	install -Dm644 protocol/wayland.xml "$WL_DEPS/usr/share/wayland/wayland.xml" || return 1
+	cat > "$WL_DEPS/usr/lib/pkgconfig/wayland-scanner.pc" <<PC
+prefix=/usr
+datarootdir=\${prefix}/share
+pkgdatadir=\${pc_sysrootdir}\${datarootdir}/wayland
+wayland_scanner=$WL_HOST/bin/wayland-scanner
+
+Name: Wayland Scanner
+Description: Wayland scanner (runs on the build machine)
+Version: $version
+PC
 }

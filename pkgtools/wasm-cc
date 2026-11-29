@@ -28,6 +28,8 @@ for a in "$@"; do
 		-Wl,--start-group|-Wl,--end-group) continue ;;
 		# Symbol versioning means nothing for Wasm modules.
 		-Wl,--version-script,*|-Wl,--version-script=*) continue ;;
+		# Nor ELF dynamic tags (KDE's CMake settings add this one).
+		-Wl,--enable-new-dtags|-Wl,--disable-new-dtags) continue ;;
 	esac
 	set -- "$@" "$a"
 done

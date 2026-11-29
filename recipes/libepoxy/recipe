@@ -1,0 +1,16 @@
+# OpenGL function loader. KWin is built against it; with no GPU here it never
+# loads a GL library (KWin composites with QPainter).
+name=libepoxy
+version=1.5.10
+kind=lib
+desc="OpenGL function pointer management (built for KWin, unused at runtime)"
+makedepends="gfx-stubs"
+source="https://deb.debian.org/debian/pool/main/libe/libepoxy/libepoxy_1.5.10.orig.tar.gz|a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15"
+
+build() {
+	wl_meson -Dglx=no -Dx11=false -Degl=yes -Dtests=false -Ddocs=false
+}
+
+package() {
+	wl_meson_install
+}
