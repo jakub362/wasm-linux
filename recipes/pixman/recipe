@@ -1,0 +1,17 @@
+name=pixman
+version=0.46.4
+kind=lib
+desc="Pixel manipulation library (software rendering for wlroots, cairo, X)"
+source="https://cairographics.org/releases/pixman-0.46.4.tar.xz|a098c33924754ad43f981b740f6d576c70f9ed1006e12221b1845431ebce1239"
+
+build() {
+	# Plain C paths: no x86/ARM SIMD in Wasm (yet).
+	wl_meson -Dloongson-mmi=disabled -Dmmx=disabled -Dsse2=disabled -Dssse3=disabled \
+		-Dvmx=disabled -Darm-simd=disabled -Dneon=disabled -Da64-neon=disabled \
+		-Dmips-dspr2=disabled -Drvv=disabled -Dgnu-inline-asm=disabled -Dopenmp=disabled \
+		-Dgtk=disabled -Dlibpng=disabled -Dtests=disabled -Ddemos=disabled
+}
+
+package() {
+	wl_meson_install
+}

@@ -1,0 +1,33 @@
+--- a/tinywl/tinywl.c
++++ b/tinywl/tinywl.c
+@@ -1,5 +1,6 @@
+ #include <assert.h>
+ #include <getopt.h>
++#include <spawn.h>
+ #include <stdbool.h>
+ #include <stdlib.h>
+ #include <stdio.h>
+@@ -25,6 +26,8 @@
+ #include <wlr/util/log.h>
+ #include <xkbcommon/xkbcommon.h>
+ 
++extern char **environ;
++
+ /* For brevity's sake, struct members are annotated where they are used. */
+ enum tinywl_cursor_mode {
+ 	TINYWL_CURSOR_PASSTHROUGH,
+@@ -1057,8 +1060,12 @@
+ 	 * startup command if requested. */
+ 	setenv("WAYLAND_DISPLAY", socket, true);
+ 	if (startup_cmd) {
+-		if (fork() == 0) {
+-			execl("/bin/sh", "/bin/sh", "-c", startup_cmd, (void *)NULL);
++		/* posix_spawn() instead of fork() + exec: there is no fork()
++		 * without an MMU (Wasm Linux). */
++		char *argv[] = { "/bin/sh", "-c", startup_cmd, NULL };
++		pid_t pid;
++		if (posix_spawn(&pid, "/bin/sh", NULL, NULL, argv, environ) != 0) {
++			wlr_log(WLR_ERROR, "Could not start '%s'", startup_cmd);
+ 		}
+ 	}
+ 	/* Run the Wayland event loop. This does not return until you exit the

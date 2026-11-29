@@ -1,0 +1,19 @@
+--- a/src/corelib/global/qprocessordetection.h	2026-11-28 21:18:31.521040029 +0100
++++ b/src/corelib/global/qprocessordetection.h	2026-11-28 21:18:31.540622249 +0100
+@@ -350,6 +350,16 @@
+ #  define Q_PROCESSOR_WASM_64
+ #endif
+ 
++// -- Web Assembly without Emscripten (Wasm Linux: the Linux kernel and musl
++//    compiled to WebAssembly; Qt is an ordinary Linux build there) --
++#elif defined(__wasm__)
++#  define Q_PROCESSOR_WASM
++#  define Q_BYTE_ORDER Q_LITTLE_ENDIAN
++#  define Q_PROCESSOR_WORDSIZE 8
++#  if defined(__wasm64__)
++#    define Q_PROCESSOR_WASM_64
++#  endif
++
+ #endif
+ 
+ /*

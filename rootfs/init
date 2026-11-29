@@ -1,0 +1,26 @@
+#!/bin/sh
+# Wasm Linux init (runs as PID 1 before BusyBox init)
+
+# The kernel starts init without PATH.
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+
+mount -t devtmpfs none /dev 2>/dev/null
+mount -t proc none /proc
+mount -t sysfs none /sys
+mkdir -p /tmp /root /var/lib/pkg/installed
+
+# Terminals (/dev/pts, for terminal emulators) and POSIX shared memory (/dev/shm).
+mkdir -p /dev/pts /dev/shm
+mount -t devpts -o gid=5,mode=620,ptmxmode=666 none /dev/pts 2>/dev/null
+mount -t ramfs -o mode=1777 none /dev/shm 2>/dev/null
+# Loopback network (127.0.0.1).
+ifconfig lo 127.0.0.1 up || echo "init: could not bring up the loopback network" >&2
+
+# Mode 2 hook: tell the kernel to send every x86-64 ELF program to the
+# QEMU runner. The magic/mask pair is the standard one QEMU uses.
+if mount -t binfmt_misc none /proc/sys/fs/binfmt_misc 2>/dev/null; then
+	echo ':x86_64:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/libexec/pkg/x86_64-runner:' \
+		> /proc/sys/fs/binfmt_misc/register 2>/dev/null
+fi
+
+exec /sbin/init -s

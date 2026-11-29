@@ -1,0 +1,11 @@
+#!/bin/sh
+# startwl [program]: start the tinywl Wayland compositor on the Screen tab and
+# run program (default: wl-demo) in it. Alt+Esc quits, Alt+F1 switches windows,
+# Alt+drag moves a window. Compositor log: /tmp/tinywl.log
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+# No seat daemon: wlroots opens /dev/dri/card0 and /dev/input/* itself.
+export LIBSEAT_BACKEND=noop
+# Software rendering, cursor drawn by the compositor.
+export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1
+exec tinywl -s "${1:-wl-demo}" 2>/tmp/tinywl.log

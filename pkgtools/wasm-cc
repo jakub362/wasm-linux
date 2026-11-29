@@ -1,0 +1,92 @@
+#!/bin/sh
+# wasm-cc - C compiler for Wasm Linux apps (as wasm-c++: the C++ compiler).
+# Wraps the linux-wasm clang wrapper with the target, sysroot and the flags
+# user programs need (position independent, linked as a shared Wasm module,
+# which is what the kernel's binfmt_wasm loader expects), plus:
+#  - setjmp/longjmp through Wasm exception handling (rt/sjlj.c),
+#  - main(void) support (rt/main_void.c).
+# The runtime library is $WL_RT_LIB (built by pkg-build from pkgtools/rt).
+#
+# C++ (wasm-c++): libc++, libc++abi and libunwind from the staging sysroot
+# ($WL_DEPS, recipes/libcxx). Exceptions use Wasm exception handling:
+# -fwasm-exceptions only picks that model, -fno-exceptions still turns them off.
+# WL_CXX_BOOTSTRAP=1 leaves the C++ library out (to build it).
+
+: "${LW_ROOT:?LW_ROOT not set}"
+: "${WL_SYSROOT:?WL_SYSROOT not set}"
+: "${REAL_LLVM:?REAL_LLVM not set}"
+export REAL_LLVM
+
+here="$(cd "$(dirname "$0")" && pwd)"
+
+# wasm-ld has no --start-group/--end-group (meson adds them for static
+# libraries) and doesn't need them: it searches archives the way ld.lld does.
+# Nor --version-script.
+for a in "$@"; do
+	shift
+	case "$a" in
+		-Wl,--start-group|-Wl,--end-group) continue ;;
+		# Symbol versioning means nothing for Wasm modules.
+		-Wl,--version-script,*|-Wl,--version-script=*) continue ;;
+	esac
+	set -- "$@" "$a"
+done
+
+link=1
+for a in "$@"; do
+	case "$a" in
+		-c|-S|-E|-M|-MM) link=0 ;;
+	esac
+done
+
+cxx=0
+case "$(basename "$0")" in *++) cxx=1 ;; esac
+if [ "$cxx" = 1 ]; then
+	# clang 18 defines no macro for the Wasm EH model; libunwind and libc++abi
+	# look for this one (Emscripten passes it too).
+	set -- --driver-mode=g++ -fwasm-exceptions -D__USING_WASM_EXCEPTIONS__ "$@"
+	if [ "${WL_CXX_BOOTSTRAP:-0}" != 1 ]; then
+		: "${WL_DEPS:?WL_DEPS not set (staging sysroot with libc++)}"
+		set -- -nostdinc++ -isystem "$WL_DEPS/usr/include/c++/v1" "$@"
+		[ "$link" = 1 ] && set -- "$@" -nostdlib++ -L"$WL_DEPS/usr/lib" -lc++ -lc++abi -lunwind
+	fi
+fi
+
+set -- --target=wasm-linux-musl "-march=${LW_ARCH:-wasm32}" --sysroot="$WL_SYSROOT" \
+	-fPIC -D__linux__ \
+	${WL_KERNEL_HEADERS:+-idirafter "$WL_KERNEL_HEADERS"} \
+	-mexception-handling -mllvm -wasm-enable-sjlj -include "$here/rt/wl_setjmp.h" \
+	"$@"
+
+if [ "$link" = 1 ]; then
+	# -lc also makes the wrapper add the Wasm Linux linker flags
+	# (shared memory, imported table, export all...).
+	# --undefined pulls rt/start_init.c out of the archive (constructors run from
+	# libc's startup; nothing references it before libc does).
+	[ -n "${WL_RT_LIB:-}" ] && set -- "$@" -Wl,--undefined=__wl_ctors_in_libc "$WL_RT_LIB"
+	# Programs are linked as shared modules, where default-visibility symbols
+	# are "preemptible" and get imported through GOT.mem/GOT.func for a dynamic
+	# linker to fill in. There is none: bind every symbol the program defines
+	# to its own definition (variables from static libraries, e.g. libwayland's
+	# wl_*_interface, crashed the loader otherwise).
+	set -- "$@" -Wl,-shared -Wl,-Bsymbolic -lc
+fi
+
+[ "$link" = 1 ] || exec "$LW_ROOT/tools/fake-llvm/clang" "$@"
+
+# Linking: the wrapper turns undefined functions into imports, so check that the
+# program only imports what the runtime provides (a real link error otherwise,
+# which configure scripts rely on). WL_ALLOW_UNDEFINED=1 skips the check.
+out=a.out
+prev=
+for a in "$@"; do
+	[ "$prev" = -o ] && out="$a"
+	case "$a" in -o?*) out="${a#-o}" ;; esac
+	prev="$a"
+done
+"$LW_ROOT/tools/fake-llvm/clang" "$@" || exit $?
+[ "${WL_ALLOW_UNDEFINED:-0}" = 1 ] || [ ! -f "$out" ] && exit 0
+if ! "$here/wasm-imports-check" "$out" "$here/rt/imports.txt"; then
+	rm -f "$out"
+	exit 1
+fi

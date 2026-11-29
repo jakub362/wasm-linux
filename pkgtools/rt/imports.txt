@@ -1,0 +1,11 @@
+# Functions the Wasm Linux runtime provides to programs (linux-worker.js).
+# wasm-cc fails a link that leaves any other function undefined.
+__wasm_abort
+__wasm_syscall_0
+__wasm_syscall_1
+__wasm_syscall_2
+__wasm_syscall_3
+__wasm_syscall_4
+__wasm_syscall_5
+__wasm_syscall_6
+__wl_host_call

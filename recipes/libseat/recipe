@@ -1,0 +1,17 @@
+name=libseat
+version=0.9.3
+kind=lib
+desc="Seat management library (seatd); Wasm Linux uses its noop backend"
+source="git+https://github.com/kennylevinsen/seatd.git#0.9.3"
+
+build() {
+	# -Werror trips over a sign-compare warning in musl's CMSG_NXTHDR() on wasm32.
+	# One backend has to be compiled in; at run time wlroots uses LIBSEAT_BACKEND=noop
+	# (opens devices directly, no seat daemon or VT switching).
+	wl_meson -Dwerror=false -Dlibseat-logind=disabled -Dlibseat-seatd=disabled -Dlibseat-builtin=enabled \
+		-Dserver=disabled -Dexamples=disabled -Dman-pages=disabled
+}
+
+package() {
+	wl_meson_install
+}

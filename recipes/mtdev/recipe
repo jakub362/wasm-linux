@@ -1,0 +1,19 @@
+name=mtdev
+version=1.1.7
+kind=lib
+desc="Multitouch protocol translation library (used by libinput)"
+source="https://bitmath.org/code/mtdev/mtdev-1.1.7.tar.bz2|a107adad2101fecac54ac7f9f0e0a0dd155d954193da55c2340c97f2ff1d814e"
+
+build() {
+	wl_configure
+	make -j"$WL_JOBS" -C src
+}
+
+package() {
+	make -C src install DESTDIR="$WL_DEPS"
+	make install-data-am DESTDIR="$WL_DEPS" 2>/dev/null || true
+	install -Dm644 mtdev.pc "$WL_DEPS/usr/lib/pkgconfig/mtdev.pc"
+	install -Dm644 include/mtdev.h "$WL_DEPS/usr/include/mtdev.h"
+	install -Dm644 include/mtdev-mapping.h "$WL_DEPS/usr/include/mtdev-mapping.h"
+	install -Dm644 include/mtdev-plumbing.h "$WL_DEPS/usr/include/mtdev-plumbing.h"
+}

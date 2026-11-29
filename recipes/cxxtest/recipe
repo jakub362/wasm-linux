@@ -1,0 +1,14 @@
+name=cxxtest
+version=1.0
+mode=native
+desc="Checks C++ support: exceptions, RTTI, threads, static constructors, iostream, filesystem"
+makedepends="libcxx"
+source="local:$recipedir/src"
+
+build() {
+	$CXX $CXXFLAGS -std=c++20 -o cxxtest cxxtest.cpp $LDFLAGS
+}
+
+package() {
+	install -Dm755 cxxtest "$pkgdir/usr/bin/cxxtest"
+}

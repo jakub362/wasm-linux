@@ -1,0 +1,13 @@
+name=libudev-zero
+version=1.0.5
+kind=lib
+desc="libudev without udevd: devices from /sys and /dev (for libinput, wlroots)"
+source="git+https://github.com/illiliti/libudev-zero.git#1.0.5"
+
+build() {
+	make -j"$WL_JOBS" PREFIX=/usr CC="$CC" AR="$AR" CFLAGS="$CFLAGS" libudev.a libudev.pc
+}
+
+package() {
+	make PREFIX=/usr DESTDIR="$WL_DEPS" install-static
+}

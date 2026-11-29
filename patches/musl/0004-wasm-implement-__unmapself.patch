@@ -1,0 +1,38 @@
+From 472df7e0f5f8836c4aaa42ac361b6cbf4d7b2ec8 Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Sat, 28 Nov 2026 22:49:39 +0100
+Subject: [PATCH 4/5] wasm: implement __unmapself
+
+A detached thread that finished called abort(): the generic __unmapself
+switches to a shared stack with CRTJMP, which is abort() on Wasm. Wasm
+doesn't need the switch, the stack the code runs on is the engine's, and
+only two syscalls follow the munmap.
+---
+ src/thread/wasm/__unmapself.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+ create mode 100644 src/thread/wasm/__unmapself.c
+
+diff --git a/src/thread/wasm/__unmapself.c b/src/thread/wasm/__unmapself.c
+new file mode 100644
+index 0000000..8df7538
+--- /dev/null
++++ b/src/thread/wasm/__unmapself.c
+@@ -0,0 +1,15 @@
++#include "pthread_impl.h"
++#include "syscall.h"
++
++/*
++ * A detached thread frees its own stack and exits. Elsewhere this jumps to a
++ * small shared stack first (CRTJMP, which Wasm can't do). Here it isn't
++ * needed: calls and locals live on the engine's stack, and nothing after the
++ * munmap touches the shadow stack (__stack_pointer) in the freed memory, only
++ * the two syscalls do. Signals are already blocked (pthread_exit).
++ */
++void __unmapself(void *base, size_t size)
++{
++	__syscall(SYS_munmap, base, size);
++	for (;;) __syscall(SYS_exit, 0);
++}
+-- 
+2.43.0
+

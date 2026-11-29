@@ -1,0 +1,14 @@
+name=hello
+version=1.0
+mode=native
+desc="Test app: proves native Wasm apps run"
+depends=""
+source="local:$recipedir/src"
+
+build() {
+	$CC $CFLAGS -o hello hello.c $LDFLAGS
+}
+
+package() {
+	install -Dm755 hello "$pkgdir/usr/bin/hello"
+}

@@ -1,0 +1,233 @@
+From c35c87a9d513095482444da29dbc11638d219944 Mon Sep 17 00:00:00 2001
+From: Wasm-Linux <wasm-linux@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 11:55:22 +0100
+Subject: [PATCH 5/6] nommu: shared memory that desktop software can use
+
+- ramfs: an empty file (a new memfd, shmem_file_setup() with size 0) has
+  nothing to allocate; get_order(0) made memfd_create() fail with EFBIG.
+- ramfs: a shared mapping needs physically contiguous pages. Files that
+  were written with write() or grew after they were sized (Wayland shm
+  pools, font and icon caches) are not; if nobody has the file mapped,
+  move its contents into one contiguous block and map that.
+- ipc/shm: pass on the backing file's mmap capabilities, so shmat() can
+  map the segment directly instead of failing with ENODEV.
+- mremap: MREMAP_MAYMOVE can move a private anonymous mapping that
+  outgrew its block (new mapping, copy, unmap) instead of failing.
+---
+ fs/ramfs/file-nommu.c | 90 ++++++++++++++++++++++++++++++++++++++++++-
+ ipc/shm.c             | 21 ++++++++++
+ mm/nommu.c            | 36 ++++++++++++++++-
+ 3 files changed, 144 insertions(+), 3 deletions(-)
+
+diff --git a/fs/ramfs/file-nommu.c b/fs/ramfs/file-nommu.c
+index 0f8e838ec..11567676e 100644
+--- a/fs/ramfs/file-nommu.c
++++ b/fs/ramfs/file-nommu.c
+@@ -68,6 +68,14 @@ int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
+ 	int ret;
+ 	gfp_t gfp = mapping_gfp_mask(inode->i_mapping);
+ 
++	/*
++	 * An empty file (a new memfd: shmem_file_setup() with size 0) has
++	 * nothing to allocate yet; get_order(0) is undefined and made
++	 * memfd_create() fail with EFBIG.
++	 */
++	if (!newsize)
++		return 0;
++
+ 	/* make various checks */
+ 	order = get_order(newsize);
+ 	if (unlikely(order > MAX_PAGE_ORDER))
+@@ -199,7 +207,7 @@ static int ramfs_nommu_setattr(struct mnt_idmap *idmap,
+  *   - the pages to be mapped must exist
+  *   - the pages be physically contiguous in sequence
+  */
+-static unsigned long ramfs_nommu_get_unmapped_area(struct file *file,
++static unsigned long __ramfs_nommu_get_unmapped_area(struct file *file,
+ 					    unsigned long addr, unsigned long len,
+ 					    unsigned long pgoff, unsigned long flags)
+ {
+@@ -258,6 +266,86 @@ static unsigned long ramfs_nommu_get_unmapped_area(struct file *file,
+ 	return ret;
+ }
+ 
++/*
++ * A shared mapping needs the file's pages to be physically contiguous. Files
++ * that were written with write(), or grew after they were first sized (a
++ * Wayland shm pool, a memfd that is ftruncate()d again), are not. If nobody
++ * has the file mapped, move its contents into one contiguous block so that it
++ * can be mapped. Holes read as zeroes.
++ */
++static int ramfs_nommu_make_contiguous(struct inode *inode)
++{
++	struct address_space *mapping = inode->i_mapping;
++	gfp_t gfp = mapping_gfp_mask(mapping);
++	loff_t size = i_size_read(inode);
++	unsigned long npages, xpages, loop;
++	struct page *pages;
++	unsigned int order;
++	int ret;
++
++	if (!size || mapping_mapped(mapping))
++		return -ENOSYS;
++	order = get_order(size);
++	if (order > MAX_PAGE_ORDER)
++		return -EFBIG;
++
++	pages = alloc_pages(gfp, order);
++	if (!pages)
++		return -ENOMEM;
++	xpages = 1UL << order;
++	npages = (size + PAGE_SIZE - 1) >> PAGE_SHIFT;
++	split_page(pages, order);
++	for (loop = npages; loop < xpages; loop++)
++		__free_page(pages + loop);
++
++	for (loop = 0; loop < npages; loop++) {
++		void *dst = page_address(pages + loop);
++		struct folio *folio = filemap_get_folio(mapping, loop);
++
++		if (IS_ERR(folio)) {
++			memset(dst, 0, PAGE_SIZE);
++			continue;
++		}
++		memcpy(dst, folio_address(folio) +
++		       offset_in_folio(folio, (loff_t)loop << PAGE_SHIFT), PAGE_SIZE);
++		folio_put(folio);
++	}
++
++	truncate_inode_pages(mapping, 0);
++	for (loop = 0; loop < npages; loop++) {
++		struct page *page = pages + loop;
++
++		ret = add_to_page_cache_lru(page, mapping, loop, gfp);
++		if (ret < 0) {
++			while (loop < npages)
++				__free_page(pages + loop++);
++			return ret;
++		}
++		SetPageDirty(page);
++		SetPageUptodate(page);
++		unlock_page(page);
++		put_page(page);
++	}
++	return 0;
++}
++
++static unsigned long ramfs_nommu_get_unmapped_area(struct file *file,
++					    unsigned long addr, unsigned long len,
++					    unsigned long pgoff, unsigned long flags)
++{
++	struct inode *inode = file_inode(file);
++	unsigned long ret;
++
++	ret = __ramfs_nommu_get_unmapped_area(file, addr, len, pgoff, flags);
++	if (ret == (unsigned long)-ENOSYS && inode_trylock(inode)) {
++		if (!ramfs_nommu_make_contiguous(inode))
++			ret = __ramfs_nommu_get_unmapped_area(file, addr, len,
++							      pgoff, flags);
++		inode_unlock(inode);
++	}
++	return ret;
++}
++
+ /*****************************************************************************/
+ /*
+  * set up a mapping for shared memory segments
+diff --git a/ipc/shm.c b/ipc/shm.c
+index a95dae447..012e26a76 100644
+--- a/ipc/shm.c
++++ b/ipc/shm.c
+@@ -657,7 +657,27 @@ static unsigned long shm_get_unmapped_area(struct file *file,
+ 						pgoff, flags);
+ }
+ 
++#ifndef CONFIG_MMU
++/*
++ * Without an MMU, a shared mapping must map the backing file's memory
++ * directly; pass on what the backing file (ramfs) can do. Without this,
++ * shmat() failed with ENODEV.
++ */
++static unsigned int shm_mmap_capabilities(struct file *file)
++{
++	struct shm_file_data *sfd = shm_file_data(file);
++
++	if (sfd->file->f_op->mmap_capabilities)
++		return sfd->file->f_op->mmap_capabilities(sfd->file);
++	return NOMMU_MAP_COPY;
++}
++#define SHM_MMAP_CAPABILITIES .mmap_capabilities = shm_mmap_capabilities,
++#else
++#define SHM_MMAP_CAPABILITIES
++#endif
++
+ static const struct file_operations shm_file_operations = {
++	SHM_MMAP_CAPABILITIES
+ 	.mmap		= shm_mmap,
+ 	.fsync		= shm_fsync,
+ 	.release	= shm_release,
+@@ -671,6 +691,7 @@ static const struct file_operations shm_file_operations = {
+  * except for fop_flags
+  */
+ static const struct file_operations shm_file_operations_huge = {
++	SHM_MMAP_CAPABILITIES
+ 	.mmap		= shm_mmap,
+ 	.fsync		= shm_fsync,
+ 	.release	= shm_release,
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 8e56f1fec..6aed0f1c7 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -1568,6 +1568,35 @@ void exit_mmap(struct mm_struct *mm)
+  *
+  * MREMAP_FIXED is not supported under NOMMU conditions
+  */
++/*
++ * A mapping can't grow in place past the memory block it got, but a private
++ * anonymous one can move: make a new mapping, copy, drop the old one. This is
++ * what MREMAP_MAYMOVE promises, and what realloc() of big blocks relies on.
++ */
++static unsigned long nommu_mremap_move(struct vm_area_struct *vma,
++				       unsigned long addr, unsigned long old_len,
++				       unsigned long new_len)
++{
++	vm_flags_t vm_flags = vma->vm_flags;
++	unsigned long prot = 0, populate, new_addr;
++
++	if (vm_flags & VM_READ)
++		prot |= PROT_READ;
++	if (vm_flags & VM_WRITE)
++		prot |= PROT_WRITE;
++	if (vm_flags & VM_EXEC)
++		prot |= PROT_EXEC;
++
++	new_addr = do_mmap(NULL, 0, new_len, prot, MAP_PRIVATE | MAP_ANONYMOUS,
++			   0, 0, &populate, NULL);
++	if (IS_ERR_VALUE(new_addr))
++		return new_addr;
++
++	memcpy((void *)new_addr, (void *)addr, old_len);
++	do_munmap(current->mm, addr, old_len, NULL);
++	return new_addr;
++}
++
+ static unsigned long do_mremap(unsigned long addr,
+ 			unsigned long old_len, unsigned long new_len,
+ 			unsigned long flags, unsigned long new_addr)
+@@ -1596,8 +1625,11 @@ static unsigned long do_mremap(unsigned long addr,
+ 	if (is_nommu_shared_mapping(vma->vm_flags))
+ 		return (unsigned long) -EPERM;
+ 
+-	if (new_len > vma->vm_region->vm_end - vma->vm_region->vm_start)
+-		return (unsigned long) -ENOMEM;
++	if (new_len > vma->vm_region->vm_end - vma->vm_region->vm_start) {
++		if (!(flags & MREMAP_MAYMOVE) || (flags & MREMAP_FIXED) || vma->vm_file)
++			return (unsigned long) -ENOMEM;
++		return nommu_mremap_move(vma, addr, old_len, new_len);
++	}
+ 
+ 	/* all checks complete - do it */
+ 	vma->vm_end = vma->vm_start + new_len;
+-- 
+2.43.0
+

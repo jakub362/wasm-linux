@@ -1,0 +1,14 @@
+name=systest
+version=1.0
+mode=native
+desc="Checks the kernel features desktop apps need (threads, shared memory, sockets...)"
+depends=""
+source="local:$recipedir/src"
+
+build() {
+	$CC $CFLAGS -o systest systest.c $LDFLAGS
+}
+
+package() {
+	install -Dm755 systest "$pkgdir/usr/bin/systest"
+}

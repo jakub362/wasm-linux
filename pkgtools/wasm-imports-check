@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""wasm-imports-check: fail if a linked Wasm Linux program imports functions the
+runtime doesn't provide, or variables (GOT.mem imports: nothing fills those in).
+
+The linux-wasm linker wrapper links with --import-undefined, so an undefined
+function becomes an import instead of a link error, and the program only fails
+when it is loaded. That also makes configure scripts (meson, autotools) think
+every function they test for exists. wasm-cc runs this after every link.
+
+usage: wasm-imports-check PROGRAM ALLOWED-LIST
+"""
+import sys
+
+
+def leb(data, i):
+    result = shift = 0
+    while True:
+        byte = data[i]
+        i += 1
+        result |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            return result, i
+
+
+def limits(data, i):
+    flags, i = leb(data, i)
+    _, i = leb(data, i)
+    if flags & 1:
+        _, i = leb(data, i)
+    return i
+
+
+def function_imports(data):
+    if data[:4] != b"\0asm":
+        return None
+    i = 8
+    while i < len(data):
+        section = data[i]
+        size, i = leb(data, i + 1)
+        if section == 2:
+            j = i
+            count, j = leb(data, j)
+            names = []
+            for _ in range(count):
+                n, j = leb(data, j)
+                module = data[j:j + n].decode()
+                j += n
+                n, j = leb(data, j)
+                field = data[j:j + n].decode()
+                j += n
+                kind = data[j]
+                j += 1
+                if kind == 0:  # function
+                    _, j = leb(data, j)
+                    names.append((module, field))
+                elif module.startswith("GOT."):  # an undefined variable (or function address)
+                    j += 2
+                    names.append((module, field))
+                    continue
+                elif kind == 1:  # table
+                    j = limits(data, j + 1)
+                elif kind == 2:  # memory
+                    j = limits(data, j)
+                elif kind == 3:  # global
+                    j += 2
+                elif kind == 4:  # tag (exception tag nobody defined)
+                    _, j = leb(data, j + 1)
+                    names.append(("tag", field))
+            return names
+        i += size
+    return []
+
+
+def main():
+    program, allowed_file = sys.argv[1], sys.argv[2]
+    with open(program, "rb") as f:
+        names = function_imports(f.read())
+    if names is None:
+        return 0
+    with open(allowed_file) as f:
+        allowed = {line.strip() for line in f if line.strip() and not line.startswith("#")}
+    missing = sorted({field for module, field in names
+                      if module.startswith("GOT.") or module == "tag" or field not in allowed})
+    for name in missing:
+        print(f"wasm-ld: error: undefined symbol: {name}", file=sys.stderr)
+    return 1 if missing else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

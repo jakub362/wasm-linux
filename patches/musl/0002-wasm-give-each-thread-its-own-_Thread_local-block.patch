@@ -1,0 +1,109 @@
+From 958a2c82ebb4a22978c62c5c50a78ca4343a3a06 Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Sat, 28 Nov 2026 21:12:06 +0100
+Subject: [PATCH 2/5] wasm: give each thread its own _Thread_local block
+
+LLVM keeps a thread's _Thread_local data in one block that __tls_base
+points at. New threads got their struct pthread as __tls_base, so every
+thread-local variable other than __musl_tp (at offset 0) overwrote fields
+of struct pthread - with libc++abi's exception globals, the thread list
+got corrupted and pthread_join() hung.
+
+pthread_create() now reserves room for a block below the struct pthread,
+and __clone fills it from the module's TLS image with __wasm_init_tls(),
+points __musl_tp in it at the struct, and passes it as the new thread's
+TLS base.
+---
+ src/env/__init_tls.c                |  6 ++++++
+ src/internal/pthread_impl.h         |  1 +
+ src/linux/clone.c                   |  5 +++++
+ src/thread/wasm/__set_thread_area.c | 32 +++++++++++++++++++++++++++++
+ 4 files changed, 44 insertions(+)
+
+diff --git a/src/env/__init_tls.c b/src/env/__init_tls.c
+index a93141e..c5995fc 100644
+--- a/src/env/__init_tls.c
++++ b/src/env/__init_tls.c
+@@ -129,6 +129,12 @@ static void static_init_tls(size_t *aux)
+ #endif
+ 		+ main_tls.size + main_tls.align
+ 		+ MIN_TLS_ALIGN-1 & -MIN_TLS_ALIGN;
++#ifdef __wasm__
++	/* Room for a thread's own _Thread_local block, below its struct
++	 * pthread (see __wasm_new_thread_tls()). */
++	libc.tls_size += __builtin_wasm_tls_size() + __builtin_wasm_tls_align()
++		+ sizeof(void *) + MIN_TLS_ALIGN-1 & -MIN_TLS_ALIGN;
++#endif
+ 
+ 	if (libc.tls_size > sizeof builtin_tls) {
+ #ifndef SYS_mmap2
+diff --git a/src/internal/pthread_impl.h b/src/internal/pthread_impl.h
+index e2ac283..2aaa847 100644
+--- a/src/internal/pthread_impl.h
++++ b/src/internal/pthread_impl.h
+@@ -159,6 +159,7 @@ extern hidden volatile int __eintr_valid_flag;
+ 
+ hidden int __clone(int (*)(void *), void *, int, void *, ...);
+ hidden int _Clone(int (*)(void *), void *, int, void *, pid_t *, void *, pid_t *);
++hidden void *__wasm_new_thread_tls(void *);
+ hidden int __set_thread_area(void *);
+ hidden int __libc_sigaction(int, const struct sigaction *, struct sigaction *);
+ hidden void __unmapself(void *, size_t);
+diff --git a/src/linux/clone.c b/src/linux/clone.c
+index b7e3955..982bfbf 100644
+--- a/src/linux/clone.c
++++ b/src/linux/clone.c
+@@ -88,5 +88,10 @@ int __clone(int (*fn)(void *), void *stack, int flags, void *arg, ...)
+ 		ctid = va_arg(ap, pid_t *);
+ 	va_end(ap);
+ 
++	/* The thread pointer pthread_create() passes is its struct pthread;
++	 * the thread's __tls_base must be a _Thread_local block of its own. */
++	if (flags & CLONE_SETTLS)
++		tls = __wasm_new_thread_tls(tls);
++
+ 	return _Clone(fn, stack, flags, arg, ptid, tls, ctid);
+ }
+diff --git a/src/thread/wasm/__set_thread_area.c b/src/thread/wasm/__set_thread_area.c
+index f703c34..f88e013 100644
+--- a/src/thread/wasm/__set_thread_area.c
++++ b/src/thread/wasm/__set_thread_area.c
+@@ -7,3 +7,35 @@ int __set_thread_area(void *p)
+ 	__musl_tp = (uintptr_t)p;
+ 	return 0;
+ }
++
++/*
++ * LLVM lays out _Thread_local data itself: one block per thread, which the
++ * __tls_base global points at, filled from the module's TLS image by
++ * __wasm_init_tls() (synthesized by wasm-ld). A new thread gets its own block,
++ * placed just below its struct pthread (libc.tls_size has room for it, see
++ * static_init_tls()), with __musl_tp in it pointing at the struct.
++ *
++ * This runs in the parent, with application signals blocked, right before the
++ * clone syscall; the block becomes the child's __tls_base. __wasm_init_tls()
++ * also switches our own __tls_base, so it is put back right away, and nothing
++ * in between goes through a thread-local address (LLVM may compute those once
++ * per function, before the switch).
++ */
++void __wasm_init_tls(void *);
++void *__get_tls_base(void);
++void __set_tls_base(void *);
++
++hidden void *__wasm_new_thread_tls(void *td)
++{
++	uintptr_t align = __builtin_wasm_tls_align();
++	unsigned char *block, *old = __get_tls_base();
++	uintptr_t tp_offset = (unsigned char *)&__musl_tp - old;
++
++	if (align < sizeof(void *)) align = sizeof(void *);
++	block = (unsigned char *)(((uintptr_t)td - __builtin_wasm_tls_size()) & -align);
++
++	__wasm_init_tls(block);
++	__set_tls_base(old);
++	*(uintptr_t *)(block + tp_offset) = (uintptr_t)td;
++	return block;
++}
+-- 
+2.43.0
+

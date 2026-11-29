@@ -1,0 +1,24 @@
+name=wayland
+version=1.26.0
+kind=lib
+desc="Wayland protocol libraries (libwayland-client, libwayland-server)"
+makedepends="libffi"
+source="https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz|64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3"
+
+build() {
+	# wayland-scanner runs on the build machine (it turns protocol XML into C).
+	wl_host_meson -Dlibraries=false -Ddocumentation=false -Ddtd_validation=false -Dtests=false
+	wl_meson -Dscanner=false -Ddocumentation=false -Ddtd_validation=false -Dtests=false
+}
+
+package() {
+	wl_meson_install || return 1
+	# libwayland needs libffi. Builds that link it without asking pkg-config
+	# (Qt's FindWayland) don't know that, so the static archives carry it.
+	local t
+	t=$(mktemp -d)
+	(cd "$t" && "$AR" x "$WL_DEPS/usr/lib/libffi.a") || return 1
+	"$AR" rs "$WL_DEPS/usr/lib/libwayland-client.a" "$t"/*.o || return 1
+	"$AR" rs "$WL_DEPS/usr/lib/libwayland-server.a" "$t"/*.o || return 1
+	rm -rf "$t"
+}

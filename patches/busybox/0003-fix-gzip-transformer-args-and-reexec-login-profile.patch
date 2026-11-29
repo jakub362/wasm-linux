@@ -1,0 +1,53 @@
+From 7e37d9eb10b32fadcbb869213efa497845289cde Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Fri, 27 Nov 2026 22:10:23 +0100
+Subject: [PATCH] Fix gzip transformer args and login profile in re-executed
+ hush
+
+open_transformer: the clone() argument array had 2 slots for 3 values, so
+the decompressor child got a garbage pipe and tar -z / zcat | tar failed
+with 'invalid magic'.
+
+hush: children re-executed for $(...) on NOMMU kept the leading '-' of
+argv[0], acted as login shells and printed /etc/profile output into the
+command substitution.
+---
+ archival/libarchive/open_transformer.c | 5 +++--
+ shell/hush.c                           | 5 +++++
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/archival/libarchive/open_transformer.c b/archival/libarchive/open_transformer.c
+index d311750..fa7178d 100644
+--- a/archival/libarchive/open_transformer.c
++++ b/archival/libarchive/open_transformer.c
+@@ -156,8 +156,9 @@ void FAST_FUNC fork_transformer(int fd, const char *transform_prog)
+ 		/* notreached */
+ 	}
+ #else
+-	void *arg[2] = {&fd, transform_prog, &fd_pipe};
+-	clone(fork_transformer_child, NULL, CLONE_VM | CLONE_VFORK | SIGCHLD, arg);
++	void *arg[3] = {&fd, (void *)transform_prog, &fd_pipe};
++	if (clone(fork_transformer_child, NULL, CLONE_VM | CLONE_VFORK | SIGCHLD, arg) < 0)
++		bb_simple_perror_msg_and_die("clone");
+ #endif
+ 
+ 	/* parent process */
+diff --git a/shell/hush.c b/shell/hush.c
+index 08dda2f..70c0f1a 100644
+--- a/shell/hush.c
++++ b/shell/hush.c
+@@ -10473,6 +10473,11 @@ int hush_main(int argc, char **argv)
+ 		case '$': {
+ 			unsigned long long empty_trap_mask;
+ 
++			/* A re-executed child (NOMMU $(...), subshells) is never a
++			 * login shell, even if argv[0] starts with '-'. Otherwise it
++			 * sources /etc/profile and its output ends up in $(...). */
++			flags &= ~OPT_login;
++
+ 			G.root_pid = bb_strtou(optarg, &optarg, 16);
+ 			optarg++;
+ 			G.root_ppid = bb_strtou(optarg, &optarg, 16);
+-- 
+2.43.0
+

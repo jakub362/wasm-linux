@@ -1,0 +1,34 @@
+#!/bin/sh
+# Mode 2 entry point.
+#
+# The kernel calls this for every x86-64 Linux program, through binfmt_misc
+# (registered in /init):
+#     x86_64-runner /path/to/program [args...]
+#
+# The program runs in a user-mode x86-64 emulator built as a native Wasm
+# Linux program, so its system calls go straight to this kernel:
+#   1. qemu-x86_64 (QEMU user mode), if a package ever provides it
+#   2. blink (Blink x86-64 emulator), installed from the repo when missing
+
+prog="$1"
+[ $# -gt 0 ] && shift
+
+if [ -x /usr/bin/qemu-x86_64 ]; then
+	exec /usr/bin/qemu-x86_64 -L /usr/x86_64-linux "$prog" "$@"
+fi
+
+if [ ! -x /usr/bin/blink ] && grep -q '^blink|' /var/lib/pkg/repo/INDEX 2>/dev/null; then
+	echo "pkg: installing the x86-64 emulator (blink) first..." >&2
+	pkg install blink >&2 || exit 126
+fi
+
+if [ -x /usr/bin/blink ]; then
+	# -m: no linear memory (NOMMU host)
+	exec /usr/bin/blink -m "$prog" "$@"
+fi
+
+cat >&2 <<EOF
+pkg: '$prog' is an x86-64 Linux program, but no x86-64 emulator is installed.
+     Install one with: pkg install blink
+EOF
+exit 126

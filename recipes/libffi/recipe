@@ -1,0 +1,27 @@
+name=libffi
+version=3.4.6-wl1
+kind=lib
+desc="Small libffi for Wasm Linux: calls with 32-bit arguments (what libwayland needs)"
+source="local:$recipedir/src"
+
+build() {
+	$CC $CFLAGS -c ffi.c -o ffi.o
+	$AR rcs libffi.a ffi.o
+}
+
+package() {
+	install -Dm644 ffi.h "$WL_DEPS/usr/include/ffi.h"
+	install -Dm644 libffi.a "$WL_DEPS/usr/lib/libffi.a"
+	mkdir -p "$WL_DEPS/usr/lib/pkgconfig"
+	cat > "$WL_DEPS/usr/lib/pkgconfig/libffi.pc" <<PC
+prefix=/usr
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+
+Name: libffi
+Description: Small libffi for Wasm Linux (32-bit argument calls)
+Version: 3.4.6
+Libs: -L\${libdir} -lffi
+Cflags: -I\${includedir}
+PC
+}

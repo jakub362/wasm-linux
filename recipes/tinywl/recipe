@@ -1,0 +1,24 @@
+name=tinywl
+version=0.20.2
+mode=native
+desc="Small Wayland compositor (wlroots' tinywl); startwl starts it on the Screen tab"
+depends="xkb-data,libinput"
+makedepends="wlroots"
+source="https://gitlab.freedesktop.org/wlroots/wlroots/-/releases/0.20.2/downloads/wlroots-0.20.2.tar.gz|80c567d2ed4efb2cfa6b077f22c7a710d9c78ba4e185a75e8694001114af0733"
+
+build() {
+	patch -p1 < "$recipedir/0001-posix_spawn-instead-of-fork.patch"
+	cd tinywl
+	local protocols
+	# pkg-config already adds the sysroot ($WL_DEPS) to the path.
+	protocols="$(pkg-config --variable=pkgdatadir wayland-protocols)"
+	wayland-scanner server-header "$protocols/stable/xdg-shell/xdg-shell.xml" xdg-shell-protocol.h
+	# shellcheck disable=SC2046
+	$CC $CFLAGS -I. -DWLR_USE_UNSTABLE -o tinywl tinywl.c \
+		$(pkg-config --cflags --libs --static wlroots-0.20) $LDFLAGS
+}
+
+package() {
+	install -Dm755 tinywl/tinywl "$pkgdir/usr/bin/tinywl"
+	install -Dm755 "$recipedir/startwl" "$pkgdir/usr/bin/startwl"
+}

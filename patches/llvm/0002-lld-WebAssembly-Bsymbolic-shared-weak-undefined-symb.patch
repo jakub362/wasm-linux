@@ -1,0 +1,78 @@
+From 7239b0665eb6424336b17bc6ff41babd68e0bca7 Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Sun, 29 Nov 2026 09:31:06 +0100
+Subject: [PATCH 2/2] [lld][WebAssembly] -Bsymbolic -shared: weak undefined
+ symbols are null
+
+A -Bsymbolic shared module is linked as a whole program that no other
+module will complete. Weak undefined functions now become null stubs and
+weak undefined data an internal GOT entry holding 0, as in an
+executable, instead of imports nothing provides (checks like
+'if (&weak_function)' in Qt failed to link or to instantiate).
+---
+ lld/wasm/Driver.cpp      | 5 ++++-
+ lld/wasm/InputChunks.cpp | 4 ++++
+ lld/wasm/Relocations.cpp | 9 ++++++++-
+ 3 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/lld/wasm/Driver.cpp b/lld/wasm/Driver.cpp
+index af849f9b7..e52ef4db2 100644
+--- a/lld/wasm/Driver.cpp
++++ b/lld/wasm/Driver.cpp
+@@ -1351,7 +1351,10 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+       sym->forceExport = true;
+   }
+ 
+-  if (!config->relocatable && !ctx.isPic) {
++  // With -Bsymbolic, a shared module is linked as a whole program that no
++  // other module will complete (nothing would provide the imports), so weak
++  // undefined functions become null stubs as in an executable.
++  if (!config->relocatable && (!ctx.isPic || (config->shared && config->bsymbolic))) {
+     // Add synthetic dummies for weak undefined functions.  Must happen
+     // after LTO otherwise functions may not yet have signatures.
+     symtab->handleWeakUndefines();
+diff --git a/lld/wasm/InputChunks.cpp b/lld/wasm/InputChunks.cpp
+index 2074dd59c..2231c1b9b 100644
+--- a/lld/wasm/InputChunks.cpp
++++ b/lld/wasm/InputChunks.cpp
+@@ -416,6 +416,10 @@ void InputChunk::generateRelocationCode(raw_ostream &os) const {
+         writeSleb128(os, rel.Addend, "addend");
+         writeU8(os, opcode_reloc_add, "ADD");
+       }
++    } else if (isa<FunctionSymbol>(sym) && sym->isStub) {
++      // The address of a weak undefined function (a null stub) is 0.
++      writeU8(os, opcode_reloc_const, "CONST");
++      writeSleb128(os, 0, "null");
+     } else {
+       assert(ctx.isPic);
+       const GlobalSymbol* baseSymbol = WasmSym::memoryBase;
+diff --git a/lld/wasm/Relocations.cpp b/lld/wasm/Relocations.cpp
+index 09b0a24ff..c95cd42f7 100644
+--- a/lld/wasm/Relocations.cpp
++++ b/lld/wasm/Relocations.cpp
+@@ -28,6 +28,11 @@ static bool requiresGOTAccess(const Symbol *sym) {
+   // the GOT for symbols that are defined within the current module.
+   if (sym->isDefined() && (!config->shared || config->bsymbolic))
+     return false;
++  // With -Bsymbolic, weak undefined data stays null: an internal GOT entry
++  // holding 0 instead of a GOT.mem import (see handleWeakUndefines for
++  // functions).
++  if (config->shared && config->bsymbolic && sym->isUndefWeak())
++    return false;
+   return true;
+ }
+ 
+@@ -165,7 +170,9 @@ void scanRelocations(InputChunk *chunk) {
+         // These relocation types are only present in the data section and
+         // will be converted into code by `generateRelocationCode`.  This code
+         // requires the symbols to have GOT entries.
+-        if (requiresGOTAccess(sym))
++        if (requiresGOTAccess(sym) ||
++            (config->shared && config->bsymbolic && sym->isUndefWeak() &&
++             isa<DataSymbol>(sym)))
+           addGOTEntry(sym);
+         break;
+       }
+-- 
+2.43.0
+

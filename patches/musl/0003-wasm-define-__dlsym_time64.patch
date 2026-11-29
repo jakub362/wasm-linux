@@ -1,0 +1,37 @@
+From ccf0aaa97445563f2cac7c89b699c190ad527f54 Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Sat, 28 Nov 2026 22:05:28 +0100
+Subject: [PATCH 3/5] wasm: define __dlsym_time64
+
+<dlfcn.h> redirects dlsym() to __dlsym_time64 on 32-bit targets with
+64-bit time_t (_REDIR_TIME64), and every other such port defines it in
+assembly. Without it, anything calling dlsym() (Qt's QLibrary, even in a
+static build) failed to link.
+---
+ src/ldso/wasm/dlsym_time64.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+ create mode 100644 src/ldso/wasm/dlsym_time64.c
+
+diff --git a/src/ldso/wasm/dlsym_time64.c b/src/ldso/wasm/dlsym_time64.c
+new file mode 100644
+index 0000000..40e5334
+--- /dev/null
++++ b/src/ldso/wasm/dlsym_time64.c
+@@ -0,0 +1,14 @@
++/*
++ * 32-bit targets with 64-bit time_t redirect dlsym() to __dlsym_time64 in
++ * <dlfcn.h>, so that a lookup of a time function by name finds its time64
++ * version. The other 32-bit ports define it in assembly next to dlsym; on
++ * Wasm, which has no return address to pass, C does.
++ */
++#include "dynlink.h"
++
++hidden void *__dlsym_redir_time64(void *restrict, const char *restrict, void *restrict);
++
++void *__dlsym_time64(void *restrict p, const char *restrict s)
++{
++	return __dlsym_redir_time64(p, s, 0);
++}
+-- 
+2.43.0
+

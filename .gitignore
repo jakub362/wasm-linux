@@ -1,0 +1,6 @@
+# Build output (toolchain, packages, website): rebuilt by build.sh
+/out/
+# Test tooling (npm install in test/)
+/test/node_modules/
+/test/package-lock.json
+*.log

@@ -1,0 +1,81 @@
+From 595b226fe049894b60c07726485c56506d54574c Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Fri, 27 Nov 2026 23:08:03 +0100
+Subject: [PATCH] mm/nommu: copy instead of BUG() when a direct mapping would
+ reuse a region start
+
+Mapping the same file pages twice with a different length (e.g. read-only
+private mappings of a ramfs file, which become shared direct mappings) is
+not reused by the sharing search because the new mapping isn't a subset of
+the old region. get_unmapped_area() then returns the same address and
+add_nommu_region() hits BUG(). Fall back to a private copy, like the
+existing -ENOSYS path does. Found with the Blink x86-64 emulator.
+---
+ arch/wasm/configs/wasm32_nommu_defconfig |  6 +++++
+ mm/nommu.c                               | 29 ++++++++++++++++++++++++
+ 2 files changed, 35 insertions(+)
+
+diff --git a/arch/wasm/configs/wasm32_nommu_defconfig b/arch/wasm/configs/wasm32_nommu_defconfig
+index 52b34d131..7558fd065 100644
+--- a/arch/wasm/configs/wasm32_nommu_defconfig
++++ b/arch/wasm/configs/wasm32_nommu_defconfig
+@@ -34,3 +34,9 @@ CONFIG_BINFMT_WASM=y
+ # CONFIG_SECTION_MISMATCH_WARN_ONLY is not set
+ # CONFIG_RCU_TRACE is not set
+ # CONFIG_RUNTIME_TESTING_MENU is not set
++# SKJ additions
++CONFIG_BINFMT_MISC=y
++CONFIG_PROC_SYSCTL=y
++# Wasm Linux additions
++CONFIG_BINFMT_MISC=y
++CONFIG_PROC_SYSCTL=y
+diff --git a/mm/nommu.c b/mm/nommu.c
+index c3a23b082..8e56f1fec 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -468,6 +468,25 @@ static void validate_nommu_regions(void)
+ /*
+  * add a region into the global tree
+  */
++/*
++ * Is there already a region that starts at addr? Direct mappings of the same
++ * file pages with a different extent get the same start address from
++ * get_unmapped_area() and would trip the BUG() in add_nommu_region().
++ * Caller holds nommu_region_sem.
++ */
++static bool nommu_region_starts_at(unsigned long addr)
++{
++	struct rb_node *rb;
++
++	for (rb = rb_first(&nommu_region_tree); rb; rb = rb_next(rb)) {
++		struct vm_region *r = rb_entry(rb, struct vm_region, vm_rb);
++
++		if (r->vm_start == addr)
++			return true;
++	}
++	return false;
++}
++
+ static void add_nommu_region(struct vm_region *region)
+ {
+ 	struct vm_region *pregion;
+@@ -1159,6 +1178,16 @@ unsigned long do_mmap(struct file *file,
+ 				if (!(capabilities & NOMMU_MAP_COPY))
+ 					goto error_just_free;
+ 
++				capabilities &= ~NOMMU_MAP_DIRECT;
++			} else if (nommu_region_starts_at(addr)) {
++				/* The same file pages are already mapped with
++				 * a different extent. Give a private mapping
++				 * its own copy instead. */
++				ret = -EBUSY;
++				if (!(capabilities & NOMMU_MAP_COPY) ||
++				    (vm_flags & VM_SHARED))
++					goto error_just_free;
++
+ 				capabilities &= ~NOMMU_MAP_DIRECT;
+ 			} else {
+ 				vma->vm_start = region->vm_start = addr;
+-- 
+2.43.0
+

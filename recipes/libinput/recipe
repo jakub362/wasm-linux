@@ -1,0 +1,22 @@
+name=libinput
+version=1.32.0
+kind=lib
+desc="Input device handling for Wayland compositors (with its device quirks data)"
+makedepends="libevdev mtdev libudev-zero"
+source="https://gitlab.freedesktop.org/libinput/libinput/-/archive/1.32.0/libinput-1.32.0.tar.gz|7dd6c1ca964c86eb6810ccd6639cda634e68bdca43bf3afec39e94e942fac8d4"
+
+build() {
+	# libinput always builds a shared library; Wasm Linux links statically.
+	sed -i "s/^lib_libinput = shared_library('input',/lib_libinput = library('input',/" meson.build
+	grep -q "^lib_libinput = library('input'," meson.build
+	wl_meson -Dlibwacom=false -Ddebug-gui=false -Dtests=false -Dinstall-tests=false \
+		-Ddocumentation=false -Dzshcompletiondir=no -Dlua-plugins=disabled \
+		-Dudev-dir=/usr/lib/udev -Dmtdev=true
+}
+
+package() {
+	wl_meson_install
+	# Runtime data: device quirks.
+	mkdir -p "$pkgdir/usr/share"
+	cp -a "$WL_DEPS/usr/share/libinput" "$pkgdir/usr/share/"
+}

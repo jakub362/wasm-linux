@@ -1,0 +1,48 @@
+From 9e29d1478803890318dbbe9679f89a346db28aa6 Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Sat, 28 Nov 2026 21:00:38 +0100
+Subject: [PATCH 1/5] wasm: __clone: read tls and ctid for CLONE_SETTLS and
+ CLONE_CHILD_CLEARTID
+
+pthread_create() passes CLONE_SETTLS | CLONE_PARENT_SETTID |
+CLONE_CHILD_CLEARTID. __clone only read tls and ctid when
+CLONE_CHILD_SETTID was set, so every new thread started with a thread
+pointer of 0 (pthread_self() == 0) and the kernel had no tid address to
+clear when it exited. musl then took the exiting thread for the last one
+and called exit(0), ending the whole process.
+---
+ src/linux/clone.c | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/src/linux/clone.c b/src/linux/clone.c
+index e3e8aa0..b7e3955 100644
+--- a/src/linux/clone.c
++++ b/src/linux/clone.c
+@@ -71,13 +71,21 @@ int __clone(int (*fn)(void *), void *stack, int flags, void *arg, ...)
+ 	pid_t *ptid = 0, *ctid = 0;
+ 	void  *tls = 0;
+ 
++	/*
++	 * The arguments come in the order ptid, tls, ctid, and a caller that
++	 * needs a later one passes the earlier ones too. pthread_create() sets
++	 * CLONE_SETTLS and CLONE_CHILD_CLEARTID without CLONE_CHILD_SETTID: tls
++	 * and ctid must still be read, or every thread starts with no thread
++	 * pointer and no tid address to clear on exit.
++	 */
+ 	va_start(ap, arg);
+-	if (flags & (CLONE_PIDFD | CLONE_PARENT_SETTID | CLONE_CHILD_SETTID))
++	if (flags & (CLONE_PIDFD | CLONE_PARENT_SETTID | CLONE_SETTLS
++	             | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID))
+ 		ptid = va_arg(ap, pid_t *);
+-	if (flags & CLONE_CHILD_SETTID) {
++	if (flags & (CLONE_SETTLS | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID))
+ 		tls = va_arg(ap, void *);
++	if (flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID))
+ 		ctid = va_arg(ap, pid_t *);
+-	}
+ 	va_end(ap);
+ 
+ 	return _Clone(fn, stack, flags, arg, ptid, tls, ctid);
+-- 
+2.43.0
+

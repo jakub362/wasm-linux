@@ -1,0 +1,47 @@
+From 2d68fe1cc0cd9256fe3ab1630245d9ce0c9e2b91 Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Fri, 27 Nov 2026 23:09:54 +0100
+Subject: [PATCH] map: NOMMU host support for Linux/Wasm (private file copies,
+ no mprotect)
+
+On a NOMMU kernel a read-only private file mapping may alias the page
+cache and mprotect() returns ENOSYS. Map private files writable so the
+kernel makes a copy, and treat ENOSYS from mprotect as success since guest
+permissions are enforced by Blink's page tables.
+---
+ blink/map.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/blink/map.c b/blink/map.c
+index a7d3b57..5b28332 100644
+--- a/blink/map.c
++++ b/blink/map.c
+@@ -175,6 +175,13 @@ void *Mmap(void *addr,     //
+   if (!(flags & MAP_SHARED)) {
+     prot |= PROT_MPROTECT(PROT_EXEC | PROT_WRITE | PROT_READ);
+   }
++#endif
++#ifdef __wasm__
++  // Linux/Wasm is NOMMU: a read-only private file mapping may point
++  // straight at the file's page cache, and mprotect() can't make it
++  // writable later. Ask for a writable private copy up front, so the
++  // guest writing to its own pages can never change the file.
++  if (fd != -1 && !(flags & MAP_SHARED)) prot |= PROT_WRITE;
+ #endif
+   res = PortableMmap(addr, length, prot, flags, fd, offset);
+ #if LOG_MEM
+@@ -215,6 +222,11 @@ int Mprotect(void *addr,     //
+              int prot,       //
+              const char *owner) {
+   int res = VfsMprotect(addr, length, prot);
++#ifdef __wasm__
++  // NOMMU has no mprotect(). Guest permissions still live in Blink's own
++  // page tables, so host protection is only a missing extra safety net.
++  if (res == -1 && errno == ENOSYS) res = 0;
++#endif
+ #if LOG_MEM
+   char szbuf[16];
+   FormatSize(szbuf, length, 1024);
+-- 
+2.43.0
+

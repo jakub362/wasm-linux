@@ -1,0 +1,61 @@
+From 84979e4558b34ab2810468a4184aaab4985f1afc Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Fri, 27 Nov 2026 21:06:11 +0100
+Subject: [PATCH] binfmt_wasm: 256 KiB stack, no brk heap overlapping the stack
+
+The brk area was the same memory as the 8 KiB stack. musl's mallocng takes
+its metadata pages with brk, so programs overwrote their own stack as soon as
+they allocated memory and died with SIGILL (awk with 20k array entries,
+hush with a larger script). Disable brk growth (libc falls back to mmap) and
+give each process a 256 KiB stack.
+---
+ fs/binfmt_wasm.c | 19 +++++++++++++++----
+ 1 file changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/fs/binfmt_wasm.c b/fs/binfmt_wasm.c
+index ccc48e9d3..7fb9fd8e6 100644
+--- a/fs/binfmt_wasm.c
++++ b/fs/binfmt_wasm.c
+@@ -20,7 +20,12 @@
+ #include <linux/uaccess.h>
+ #include <linux/vmalloc.h>
+ 
+-#define WASM_STACK_SIZE		(2UL * PAGE_SIZE)
++/*
++ * The C stack of a Wasm program lives in this area (the shadow stack in linear
++ * memory). Two pages (8 KiB) overflowed quickly in real programs (shells, awk,
++ * SQLite), so give every process 256 KiB.
++ */
++#define WASM_STACK_SIZE		(256UL * 1024)
+ 
+ /*
+  * Userland expects the stack to be page aligned as of now, which allows it to
+@@ -353,8 +358,8 @@ static int load_wasm_file(struct linux_binprm *bprm, unsigned long extra_stack)
+ 	}
+ 
+ 	/*
+-	 * Create a stack, and put the brk at the start of this area.
+-	*/
++	 * Create the stack. brk starts (and stays) at the bottom of it.
++	 */
+ 	stack_size = PAGE_ALIGN(WASM_STACK_SIZE + extra_stack);
+ 	current->mm->start_brk = vm_mmap(NULL, 0, stack_size,
+ 			PROT_READ|PROT_WRITE,
+@@ -368,7 +373,13 @@ static int load_wasm_file(struct linux_binprm *bprm, unsigned long extra_stack)
+ 	}
+ 	current->mm->brk = current->mm->start_brk; /* Already page aligned... */
+ #ifndef CONFIG_MMU
+-	current->mm->context.end_brk = current->mm->start_brk + stack_size;
++	/*
++	 * No brk heap: the brk area used to be the same memory as the stack,
++	 * so musl's malloc (mallocng takes its metadata pages with brk) wrote
++	 * over the stack and programs crashed once they allocated a bit.
++	 * With end_brk == start_brk, brk() can't grow and libc uses mmap.
++	 */
++	current->mm->context.end_brk = current->mm->start_brk;
+ #endif
+ 	current->mm->start_stack = current->mm->start_brk + stack_size;
+ 
+-- 
+2.43.0
+

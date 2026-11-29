@@ -1,0 +1,20 @@
+name=cc
+version=0.1
+mode=native
+desc="C compiler on the device: cc/gcc/clang (clang 21 running in your browser)"
+depends=""
+source="local:$recipedir/src"
+
+# hostcc talks to the page through the runtime's __wl_host_call import; the
+# page runs clang/lld (YoWASP, LLVM compiled to WebAssembly) in a worker and
+# sends back native Wasm Linux binaries.
+build() {
+	$CC $CFLAGS -o hostcc hostcc.c $LDFLAGS
+}
+
+package() {
+	install -Dm755 hostcc "$pkgdir/usr/bin/hostcc"
+	for name in cc gcc clang c99 ar ranlib objdump strip wasm-ld; do
+		ln -s hostcc "$pkgdir/usr/bin/$name"
+	done
+}

@@ -1,0 +1,456 @@
+From 437ee9bca6b064c905bfd1de9dfb516564c7f440 Mon Sep 17 00:00:00 2001
+From: Wasm-Linux <wasm-linux@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 11:11:58 +0100
+Subject: [PATCH 3/4] wasm: DRM/KMS display and evdev input for the browser
+ page
+
+wasmdrm: a DRM driver (GEM DMA + simple display pipe) whose scanout
+buffers live in Wasm memory. Every commit tells the host which buffer is
+on screen (wasm_driver_display_update); the page paints it on a canvas.
+Page flips complete immediately (no vblank interrupt). With fbdev
+emulation this also gives /dev/fb0 and the framebuffer console.
+
+wasm_input: a keyboard and an absolute pointer (like QEMU's USB tablet),
+fed with events the page queues (wasm_driver_input_get).
+---
+ drivers/gpu/drm/tiny/Kconfig    |  11 ++
+ drivers/gpu/drm/tiny/Makefile   |   1 +
+ drivers/gpu/drm/tiny/wasmdrm.c  | 247 ++++++++++++++++++++++++++++++++
+ drivers/input/misc/Kconfig      |   7 +
+ drivers/input/misc/Makefile     |   1 +
+ drivers/input/misc/wasm_input.c | 116 +++++++++++++++
+ 6 files changed, 383 insertions(+)
+ create mode 100644 drivers/gpu/drm/tiny/wasmdrm.c
+ create mode 100644 drivers/input/misc/wasm_input.c
+
+diff --git a/drivers/gpu/drm/tiny/Kconfig b/drivers/gpu/drm/tiny/Kconfig
+index f0e72d4b6..3a4b2d2ff 100644
+--- a/drivers/gpu/drm/tiny/Kconfig
++++ b/drivers/gpu/drm/tiny/Kconfig
+@@ -215,3 +215,14 @@ config TINYDRM_SHARP_MEMORY
+ 	  * 4.40" Sharp Memory LCD (LS044Q7DH01)
+ 
+ 	  If M is selected the module will be called sharp_memory.
++
++config DRM_WASM
++	tristate "DRM support for the Linux/Wasm browser display"
++	depends on DRM && WASM
++	select DRM_CLIENT_SELECTION
++	select DRM_GEM_DMA_HELPER
++	select DRM_KMS_HELPER
++	help
++	  Display for Linux/Wasm: scanout buffers live in Wasm memory and the
++	  browser page paints them on a canvas.
++
+diff --git a/drivers/gpu/drm/tiny/Makefile b/drivers/gpu/drm/tiny/Makefile
+index 48d30bf61..b95dbd47a 100644
+--- a/drivers/gpu/drm/tiny/Makefile
++++ b/drivers/gpu/drm/tiny/Makefile
+@@ -15,3 +15,4 @@ obj-$(CONFIG_TINYDRM_ILI9486)		+= ili9486.o
+ obj-$(CONFIG_TINYDRM_MI0283QT)		+= mi0283qt.o
+ obj-$(CONFIG_TINYDRM_REPAPER)		+= repaper.o
+ obj-$(CONFIG_TINYDRM_SHARP_MEMORY)	+= sharp-memory.o
++obj-$(CONFIG_DRM_WASM)			+= wasmdrm.o
+diff --git a/drivers/gpu/drm/tiny/wasmdrm.c b/drivers/gpu/drm/tiny/wasmdrm.c
+new file mode 100644
+index 000000000..0112147ae
+--- /dev/null
++++ b/drivers/gpu/drm/tiny/wasmdrm.c
+@@ -0,0 +1,247 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * DRM/KMS driver for Linux/Wasm.
++ *
++ * Linux/Wasm is NOMMU and runs in a browser, so there is no display hardware:
++ * scanout buffers are ordinary GEM DMA objects in the (shared) Wasm memory,
++ * and on every commit we tell the host which buffer is on screen. The host
++ * page reads that memory and paints it on a canvas.
++ */
++
++#include <linux/dma-mapping.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++
++#include <drm/clients/drm_client_setup.h>
++#include <drm/drm_atomic_helper.h>
++#include <drm/drm_drv.h>
++#include <drm/drm_edid.h>
++#include <drm/drm_fb_dma_helper.h>
++#include <drm/drm_fbdev_dma.h>
++#include <drm/drm_fourcc.h>
++#include <drm/drm_framebuffer.h>
++#include <drm/drm_gem_dma_helper.h>
++#include <drm/drm_gem_framebuffer_helper.h>
++#include <drm/drm_probe_helper.h>
++#include <drm/drm_simple_kms_helper.h>
++#include <drm/drm_vblank.h>
++
++/* Host import (linux-worker.js): addr 0 means "nothing on screen". */
++extern void wasm_driver_display_update(unsigned long addr, unsigned int width,
++				       unsigned int height, unsigned int pitch,
++				       unsigned int format);
++
++#define WASMDRM_DEF_WIDTH	1280
++#define WASMDRM_DEF_HEIGHT	720
++#define WASMDRM_MAX_WIDTH	1920
++#define WASMDRM_MAX_HEIGHT	1080
++
++struct wasmdrm {
++	struct drm_device drm;
++	struct drm_simple_display_pipe pipe;
++	struct drm_connector connector;
++};
++
++static const u32 wasmdrm_formats[] = {
++	DRM_FORMAT_XRGB8888,
++	DRM_FORMAT_ARGB8888,
++};
++
++static int wasmdrm_get_modes(struct drm_connector *connector)
++{
++	int count = drm_add_modes_noedid(connector, WASMDRM_MAX_WIDTH,
++					 WASMDRM_MAX_HEIGHT);
++
++	drm_set_preferred_mode(connector, WASMDRM_DEF_WIDTH, WASMDRM_DEF_HEIGHT);
++	return count;
++}
++
++static const struct drm_connector_helper_funcs wasmdrm_connector_helper_funcs = {
++	.get_modes = wasmdrm_get_modes,
++};
++
++static const struct drm_connector_funcs wasmdrm_connector_funcs = {
++	.reset = drm_atomic_helper_connector_reset,
++	.fill_modes = drm_helper_probe_single_connector_modes,
++	.destroy = drm_connector_cleanup,
++	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
++};
++
++static void wasmdrm_show(struct drm_plane_state *state)
++{
++	struct drm_framebuffer *fb = state ? state->fb : NULL;
++	struct drm_gem_dma_object *gem;
++	unsigned int width, height;
++	unsigned long addr;
++
++	if (!fb || !state->crtc) {
++		wasm_driver_display_update(0, 0, 0, 0, 0);
++		return;
++	}
++
++	gem = drm_fb_dma_get_gem_obj(fb, 0);
++	if (!gem || !gem->vaddr) {
++		wasm_driver_display_update(0, 0, 0, 0, 0);
++		return;
++	}
++
++	/* The visible part: src_* are 16.16 fixed point. */
++	width = state->src_w >> 16;
++	height = state->src_h >> 16;
++	addr = (unsigned long)gem->vaddr + fb->offsets[0] +
++	       (state->src_y >> 16) * fb->pitches[0] +
++	       (state->src_x >> 16) * fb->format->cpp[0];
++
++	wasm_driver_display_update(addr, width, height, fb->pitches[0],
++				   fb->format->format);
++}
++
++static void wasmdrm_pipe_enable(struct drm_simple_display_pipe *pipe,
++				struct drm_crtc_state *crtc_state,
++				struct drm_plane_state *plane_state)
++{
++	wasmdrm_show(plane_state);
++}
++
++static void wasmdrm_pipe_disable(struct drm_simple_display_pipe *pipe)
++{
++	wasmdrm_show(NULL);
++}
++
++static void wasmdrm_pipe_update(struct drm_simple_display_pipe *pipe,
++				struct drm_plane_state *old_state)
++{
++	struct drm_crtc *crtc = &pipe->crtc;
++	struct drm_pending_vblank_event *event;
++
++	if (crtc->state->active)
++		wasmdrm_show(pipe->plane.state);
++
++	/* No vblank interrupts: complete page flips right away. */
++	spin_lock_irq(&crtc->dev->event_lock);
++	event = crtc->state->event;
++	crtc->state->event = NULL;
++	if (event)
++		drm_crtc_send_vblank_event(crtc, event);
++	spin_unlock_irq(&crtc->dev->event_lock);
++}
++
++static const struct drm_simple_display_pipe_funcs wasmdrm_pipe_funcs = {
++	.enable = wasmdrm_pipe_enable,
++	.disable = wasmdrm_pipe_disable,
++	.update = wasmdrm_pipe_update,
++};
++
++static const struct drm_mode_config_funcs wasmdrm_mode_config_funcs = {
++	.fb_create = drm_gem_fb_create,
++	.atomic_check = drm_atomic_helper_check,
++	.atomic_commit = drm_atomic_helper_commit,
++};
++
++DEFINE_DRM_GEM_DMA_FOPS(wasmdrm_fops);
++
++static const struct drm_driver wasmdrm_driver = {
++	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC,
++	.name = "wasmdrm",
++	.desc = "Linux/Wasm browser display",
++	.major = 1,
++	.minor = 0,
++	.fops = &wasmdrm_fops,
++	DRM_GEM_DMA_DRIVER_OPS,
++	DRM_FBDEV_DMA_DRIVER_OPS,
++};
++
++static int wasmdrm_probe(struct platform_device *pdev)
++{
++	struct wasmdrm *wd;
++	struct drm_device *drm;
++	int ret;
++
++	ret = dma_coerce_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	wd = devm_drm_dev_alloc(&pdev->dev, &wasmdrm_driver, struct wasmdrm, drm);
++	if (IS_ERR(wd))
++		return PTR_ERR(wd);
++	drm = &wd->drm;
++
++	ret = drmm_mode_config_init(drm);
++	if (ret)
++		return ret;
++	drm->mode_config.min_width = 64;
++	drm->mode_config.min_height = 64;
++	drm->mode_config.max_width = WASMDRM_MAX_WIDTH;
++	drm->mode_config.max_height = WASMDRM_MAX_HEIGHT;
++	drm->mode_config.preferred_depth = 24;
++	drm->mode_config.funcs = &wasmdrm_mode_config_funcs;
++
++	drm_connector_helper_add(&wd->connector, &wasmdrm_connector_helper_funcs);
++	ret = drm_connector_init(drm, &wd->connector, &wasmdrm_connector_funcs,
++				 DRM_MODE_CONNECTOR_VIRTUAL);
++	if (ret)
++		return ret;
++
++	ret = drm_simple_display_pipe_init(drm, &wd->pipe, &wasmdrm_pipe_funcs,
++					   wasmdrm_formats,
++					   ARRAY_SIZE(wasmdrm_formats), NULL,
++					   &wd->connector);
++	if (ret)
++		return ret;
++
++	drm_mode_config_reset(drm);
++	platform_set_drvdata(pdev, drm);
++
++	ret = drm_dev_register(drm, 0);
++	if (ret)
++		return ret;
++
++	drm_client_setup_with_fourcc(drm, DRM_FORMAT_XRGB8888);
++	return 0;
++}
++
++static void wasmdrm_remove(struct platform_device *pdev)
++{
++	struct drm_device *drm = platform_get_drvdata(pdev);
++
++	drm_dev_unplug(drm);
++	drm_atomic_helper_shutdown(drm);
++}
++
++static struct platform_driver wasmdrm_platform_driver = {
++	.probe = wasmdrm_probe,
++	.remove = wasmdrm_remove,
++	.driver = {
++		.name = "wasmdrm",
++	},
++};
++
++static struct platform_device *wasmdrm_pdev;
++
++static int __init wasmdrm_init(void)
++{
++	int ret = platform_driver_register(&wasmdrm_platform_driver);
++
++	if (ret)
++		return ret;
++
++	/* No device tree on Linux/Wasm: the browser display always exists. */
++	wasmdrm_pdev = platform_device_register_simple("wasmdrm", -1, NULL, 0);
++	if (IS_ERR(wasmdrm_pdev)) {
++		platform_driver_unregister(&wasmdrm_platform_driver);
++		return PTR_ERR(wasmdrm_pdev);
++	}
++	return 0;
++}
++module_init(wasmdrm_init);
++
++static void __exit wasmdrm_exit(void)
++{
++	platform_device_unregister(wasmdrm_pdev);
++	platform_driver_unregister(&wasmdrm_platform_driver);
++}
++module_exit(wasmdrm_exit);
++
++MODULE_DESCRIPTION("DRM driver for the Linux/Wasm browser display");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/input/misc/Kconfig b/drivers/input/misc/Kconfig
+index 94a753fcb..3dd342521 100644
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -1003,4 +1003,11 @@ config INPUT_STPMIC1_ONKEY
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called stpmic1_onkey.
+ 
++config INPUT_WASM
++	tristate "Linux/Wasm browser keyboard and pointer"
++	depends on WASM
++	help
++	  Keyboard and absolute pointer fed by the browser page that runs
++	  Linux/Wasm.
++
+ endif
+diff --git a/drivers/input/misc/Makefile b/drivers/input/misc/Makefile
+index 415fc4e29..6adbf1285 100644
+--- a/drivers/input/misc/Makefile
++++ b/drivers/input/misc/Makefile
+@@ -96,3 +96,4 @@ obj-$(CONFIG_INPUT_WM831X_ON)		+= wm831x-on.o
+ obj-$(CONFIG_INPUT_XEN_KBDDEV_FRONTEND)	+= xen-kbdfront.o
+ obj-$(CONFIG_INPUT_YEALINK)		+= yealink.o
+ obj-$(CONFIG_INPUT_IDEAPAD_SLIDEBAR)	+= ideapad_slidebar.o
++obj-$(CONFIG_INPUT_WASM)		+= wasm_input.o
+diff --git a/drivers/input/misc/wasm_input.c b/drivers/input/misc/wasm_input.c
+new file mode 100644
+index 000000000..3e7b5c83d
+--- /dev/null
++++ b/drivers/input/misc/wasm_input.c
+@@ -0,0 +1,116 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Keyboard and pointer for Linux/Wasm.
++ *
++ * The browser page queues input events (from its canvas); a kernel thread
++ * collects them through a host import and feeds two evdev devices: a
++ * keyboard and an absolute pointer (like QEMU's USB tablet).
++ */
++
++#include <linux/delay.h>
++#include <linux/input.h>
++#include <linux/kthread.h>
++#include <linux/module.h>
++
++/* Host import (linux-worker.js): copies up to max bytes of queued events. */
++extern int wasm_driver_input_get(void *buf, unsigned int max);
++
++/* Must match the page: 12 bytes, little endian. */
++struct wasm_input_event {
++	u16 dev;	/* 0 = keyboard, 1 = pointer */
++	u16 type;
++	u16 code;
++	u16 pad;
++	s32 value;
++};
++
++#define WASM_INPUT_ABS_MAX	32767
++#define WASM_INPUT_BATCH	64
++
++static struct input_dev *wasm_kbd, *wasm_ptr;
++static struct task_struct *wasm_input_task;
++
++static int wasm_input_thread(void *unused)
++{
++	static struct wasm_input_event ev[WASM_INPUT_BATCH];
++
++	while (!kthread_should_stop()) {
++		int n = wasm_driver_input_get(ev, sizeof(ev));
++		int i;
++
++		if (n <= 0) {
++			msleep(10);
++			continue;
++		}
++		for (i = 0; i < n / (int)sizeof(ev[0]); i++) {
++			struct input_dev *dev = ev[i].dev ? wasm_ptr : wasm_kbd;
++
++			input_event(dev, ev[i].type, ev[i].code, ev[i].value);
++		}
++	}
++	return 0;
++}
++
++static int __init wasm_input_init(void)
++{
++	int ret, i;
++
++	wasm_kbd = input_allocate_device();
++	wasm_ptr = input_allocate_device();
++	if (!wasm_kbd || !wasm_ptr) {
++		ret = -ENOMEM;
++		goto err_free;
++	}
++
++	wasm_kbd->name = "Linux/Wasm keyboard";
++	wasm_kbd->phys = "wasm/input0";
++	wasm_kbd->id.bustype = BUS_VIRTUAL;
++	__set_bit(EV_KEY, wasm_kbd->evbit);
++	__set_bit(EV_REP, wasm_kbd->evbit);
++	for (i = KEY_ESC; i < BTN_MISC; i++)
++		__set_bit(i, wasm_kbd->keybit);
++	for (i = KEY_OK; i < BTN_DPAD_UP; i++)
++		__set_bit(i, wasm_kbd->keybit);
++
++	wasm_ptr->name = "Linux/Wasm pointer";
++	wasm_ptr->phys = "wasm/input1";
++	wasm_ptr->id.bustype = BUS_VIRTUAL;
++	__set_bit(EV_KEY, wasm_ptr->evbit);
++	__set_bit(BTN_LEFT, wasm_ptr->keybit);
++	__set_bit(BTN_RIGHT, wasm_ptr->keybit);
++	__set_bit(BTN_MIDDLE, wasm_ptr->keybit);
++	__set_bit(EV_REL, wasm_ptr->evbit);
++	__set_bit(REL_WHEEL, wasm_ptr->relbit);
++	__set_bit(REL_HWHEEL, wasm_ptr->relbit);
++	input_set_abs_params(wasm_ptr, ABS_X, 0, WASM_INPUT_ABS_MAX, 0, 0);
++	input_set_abs_params(wasm_ptr, ABS_Y, 0, WASM_INPUT_ABS_MAX, 0, 0);
++
++	ret = input_register_device(wasm_kbd);
++	if (ret)
++		goto err_free;
++	ret = input_register_device(wasm_ptr);
++	if (ret)
++		goto err_unreg_kbd;
++
++	wasm_input_task = kthread_run(wasm_input_thread, NULL, "wasm-input");
++	if (IS_ERR(wasm_input_task)) {
++		ret = PTR_ERR(wasm_input_task);
++		goto err_unreg_ptr;
++	}
++	return 0;
++
++err_unreg_ptr:
++	input_unregister_device(wasm_ptr);
++	wasm_ptr = NULL;
++err_unreg_kbd:
++	input_unregister_device(wasm_kbd);
++	wasm_kbd = NULL;
++err_free:
++	input_free_device(wasm_ptr);
++	input_free_device(wasm_kbd);
++	return ret;
++}
++module_init(wasm_input_init);
++
++MODULE_DESCRIPTION("Linux/Wasm browser keyboard and pointer");
++MODULE_LICENSE("GPL");
+-- 
+2.43.0
+

@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wasm Linux</title>
+  <!-- SPDX-License-Identifier: GPL-2.0-only (runtime based on linux-wasm by Joel Severin) -->
+  <!-- Adds the cross-origin isolation headers on hosts that can't send them (SharedArrayBuffer needs them). -->
+  <script src="coi-serviceworker.min.js"></script>
+  <link rel="stylesheet" href="xterm.css">
+  <script src="linux.js"></script>
+  <script src="xterm.js"></script>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --line: #30363d;
+      --text: #e6edf3;
+      --dim: #8b949e;
+      --accent: #f5c542;
+      --ok: #3fb950;
+      --bad: #f85149;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    body { display: flex; flex-direction: column; }
+    header { display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+      background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+    header h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: .2px; }
+    header h1 span { color: var(--accent); }
+    #status { margin-left: auto; color: var(--dim); font-size: 13px; display: flex; align-items: center; gap: 8px; }
+    #dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+    #dot.ok { background: var(--ok); }
+    #dot.bad { background: var(--bad); }
+    main { flex: 1; min-height: 0; padding: 10px; position: relative; }
+    .pane { position: absolute; inset: 10px; border: 1px solid var(--line); border-radius: 6px;
+      overflow: hidden; background: #000; }
+    .pane[hidden] { display: block; visibility: hidden; }
+    #screen { display: flex; align-items: center; justify-content: center; }
+    #screen canvas { width: 100%; height: 100%; object-fit: contain; touch-action: none; outline: none;
+      cursor: none; }
+    #screen canvas:not(.on) { display: none; }
+    #screen p { color: var(--dim); margin: 0; padding: 20px; text-align: center; }
+    #tabs { display: flex; gap: 4px; }
+    #tabs button { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 6px;
+      padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+    #tabs button.active { color: var(--text); background: var(--bg); }
+    #tabs button.live::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px;
+      border-radius: 50%; background: var(--ok); vertical-align: middle; }
+    footer { padding: 8px 16px; color: var(--dim); font-size: 12px; border-top: 1px solid var(--line); }
+    footer code { color: var(--text); }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1><span>Wasm</span> Linux</h1>
+    <div id="tabs">
+      <button id="tab-terminal" class="active">Terminal</button>
+      <button id="tab-screen">Screen</button>
+    </div>
+    <div id="status"><div id="dot"></div><span id="status-text">Loading kernel...</span></div>
+  </header>
+  <main>
+    <div id="terminal" class="pane" tabindex="0"></div>
+    <div id="screen" class="pane" hidden>
+      <canvas id="canvas" tabindex="0" width="1280" height="720"></canvas>
+      <p id="screen-empty">Nothing on screen yet. Programs that draw through <code>/dev/dri/card0</code> or
+        <code>/dev/fb0</code> show up here, try <code>pkg install drmdemo</code> then <code>drmdemo</code>.</p>
+    </div>
+  </main>
+  <footer>
+    The real Linux kernel compiled to WebAssembly, no emulation. Try <code>pkg list</code>,
+    <code>pkg install figlet</code>, <code>figlet Hello</code>. Chrome/Edge recommended.
+    Kernel port: <a href="https://github.com/joelseverin/linux-wasm" target="_blank" rel="noopener">linux-wasm</a> (GPL-2.0).
+  </footer>
+
+  <script>
+    const VERSION = "4";
+    const variant = "wasm32_nommu";
+    const statusText = document.getElementById("status-text");
+    const dot = document.getElementById("dot");
+    const setStatus = (text, state) => {
+      statusText.textContent = text;
+      dot.className = state || "";
+    };
+
+    // Small hook for automated tests (headless Chrome reads the console output from here).
+    window.wlTest = { out: "", log: "", ready: false, send: () => {} };
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      const term = new Terminal({
+        cursorBlink: true,
+        fontSize: 15,
+        theme: { background: "#000000", foreground: "#e6edf3", cursor: "#f5c542" },
+      });
+      term.open(document.getElementById("terminal"));
+      term.focus();
+
+      // Runtime chatter (CPU start/stop) goes to the browser console, everything else to the terminal.
+      const log = (text) => {
+        window.wlTest.log += text + "\n";  // runtime messages (e.g. "Wasm crash: ...") for tests
+        if (/^(Starting cpu|\[Main\])/.test(text)) { console.debug(text); return; }
+        term.write(("\x1B[2m" + text + "\x1B[0m\n").replaceAll("\n", "\r\n"));
+      };
+      const console_write = (data) => {
+        term.write(data);
+        window.wlTest.out += data;
+        if (!window.wlTest.ready && data.includes("pkg")) {
+          window.wlTest.ready = true;
+          setStatus("Running", "ok");
+        }
+      };
+
+      // On-device compiler bridge. `cc` inside Linux (hostcc) talks to us through __wl_host_call:
+      //   op 1 BEGIN -> job id, op 2 APPEND(job, bytes), op 3 RUN(job) -> result size,
+      //   op 4 READ(job, offset) -> bytes, op 5 END(job), op 6 FETCH(job, path) -> size (pkgfetch).
+      // The compile itself runs in cc-worker.js (clang/lld compiled to WebAssembly), started on first use.
+      let ccWorker = null;
+      const ccPending = new Map();
+      let ccNextRequest = 1;
+      const getCcWorker = () => {
+        if (!ccWorker) {
+          ccWorker = new Worker("cc-worker.js?v=" + VERSION, { type: "module" });
+          ccWorker.onmessage = (event) => {
+            const m = event.data;
+            if (m.type === "progress") { log("cc: " + m.text); return; }
+            const pending = ccPending.get(m.id);
+            if (!pending) return;
+            ccPending.delete(m.id);
+            if (m.type === "result") pending.resolve(m.result);
+            else pending.reject(new Error(m.message));
+          };
+        }
+        return ccWorker;
+      };
+      const runCompile = (request) => new Promise((resolve, reject) => {
+        const id = ccNextRequest++;
+        ccPending.set(id, { resolve, reject });
+        getCcWorker().postMessage({ id, request }, [request.buffer]);
+      });
+      const jobs = new Map();
+      let nextJob = 1;
+      const concatChunks = (chunks) => {
+        const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+        let off = 0;
+        for (const c of chunks) { out.set(c, off); off += c.length; }
+        return out;
+      };
+      globalThis.wl_host_call = async (op, input, outCap) => {
+        const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const job = input.length >= 4 ? jobs.get(view.getUint32(0, true)) : undefined;
+        switch (op) {
+          case 1: {
+            const id = nextJob++;
+            jobs.set(id, { chunks: [], result: null });
+            return { result: id };
+          }
+          case 2:
+            if (!job || !job.chunks) return { result: -22 };
+            job.chunks.push(input.slice(4));
+            return { result: input.length - 4 };
+          case 3:
+            if (!job || !job.chunks) return { result: -22 };
+            try {
+              job.result = await runCompile(concatChunks(job.chunks));
+            } catch (e) {
+              log("cc: " + e.message);
+              job.chunks = null;
+              return { result: -5 };
+            }
+            job.chunks = null;
+            return { result: job.result.length };
+          case 4: {
+            if (!job || !job.result || input.length < 8) return { result: -22 };
+            const offset = view.getUint32(4, true);
+            const data = job.result.subarray(offset, offset + outCap);
+            return { result: data.length, data };
+          }
+          case 5:
+            jobs.delete(view.getUint32(0, true));
+            return { result: 0 };
+          case 6: {
+            // FETCH(job, path): a file from this website, for pkgfetch (packages are downloaded on install).
+            // Only below pkgs/.
+            if (!job) return { result: -22 };
+            const path = new TextDecoder().decode(input.subarray(4));
+            if (!/^pkgs\/[A-Za-z0-9._+-]+$/.test(path)) return { result: -22 };
+            try {
+              const r = await fetch(path, { cache: "no-cache" });
+              if (r.status === 404) return { result: -2 };
+              if (!r.ok) return { result: -5 };
+              job.result = new Uint8Array(await r.arrayBuffer());
+              job.chunks = null;
+              return { result: job.result.length };
+            } catch (e) {
+              log("pkgfetch: " + e.message);
+              return { result: -5 };
+            }
+          }
+        }
+        return { result: -38 };
+      };
+
+      // ---- Screen: the kernel's DRM driver (wasmdrm) tells us which buffer is being scanned out.
+      // It lives in the kernel's shared memory; display-worker.js paints it on the canvas every frame
+      // (off the main thread, which relays all kernel <-> page messages). Older browsers paint here.
+      const canvas = document.getElementById("canvas");
+      const screenEmpty = document.getElementById("screen-empty");
+      const tabTerminal = document.getElementById("tab-terminal");
+      const tabScreen = document.getElementById("tab-screen");
+      const paneTerminal = document.getElementById("terminal");
+      const paneScreen = document.getElementById("screen");
+      let scanout = null, kernelMemory = null, screenW = canvas.width, screenH = canvas.height;
+
+      let displayWorker = null, paintHere = null;
+      if (canvas.transferControlToOffscreen) {
+        const offscreen = canvas.transferControlToOffscreen();
+        displayWorker = new Worker("display-worker.js?v=" + VERSION);
+        displayWorker.postMessage({ method: "init", canvas: offscreen }, [offscreen]);
+      } else {
+        const ctx = canvas.getContext("2d", { alpha: false });
+        let image = null;
+        paintHere = () => {
+          requestAnimationFrame(paintHere);
+          if (!scanout || paneScreen.hidden || document.hidden) return;
+          const { addr, width, height, pitch } = scanout;
+          const buffer = kernelMemory.buffer;
+          if (addr + pitch * height > buffer.byteLength || addr % 4) return;
+          if (!image || image.width !== width || image.height !== height) image = ctx.createImageData(width, height);
+          const dst = new Uint32Array(image.data.buffer);
+          const src = new Uint32Array(buffer, addr, (pitch * height) >> 2);
+          const stride = pitch >> 2;
+          for (let y = 0, d = 0; y < height; y++) {
+            for (let x = 0, s = y * stride; x < width; x++, s++, d++) {
+              const p = src[s];
+              dst[d] = 0xff000000 | ((p & 0xff) << 16) | (p & 0xff00) | ((p >> 16) & 0xff);
+            }
+          }
+          ctx.putImageData(image, 0, 0);
+        };
+        requestAnimationFrame(paintHere);
+      }
+      const updateVisible = () => {
+        if (displayWorker) displayWorker.postMessage({ method: "visible", visible: !paneScreen.hidden && !document.hidden });
+      };
+      document.addEventListener("visibilitychange", updateVisible);
+
+      const showPane = (screen) => {
+        paneTerminal.hidden = screen;
+        paneScreen.hidden = !screen;
+        tabTerminal.classList.toggle("active", !screen);
+        tabScreen.classList.toggle("active", screen);
+        (screen ? canvas : term).focus();
+        updateVisible();
+      };
+      tabTerminal.onclick = () => showPane(false);
+      tabScreen.onclick = () => showPane(true);
+
+      const DRM_FORMAT_XRGB8888 = 0x34325258, DRM_FORMAT_ARGB8888 = 0x34325241;
+      globalThis.wl_display = (display, memory) => {
+        if (displayWorker && kernelMemory !== memory) displayWorker.postMessage({ method: "memory", memory });
+        kernelMemory = memory;
+        const ok = display.addr && (display.format === DRM_FORMAT_XRGB8888 || display.format === DRM_FORMAT_ARGB8888);
+        scanout = ok ? display : null;
+        window.wlTest.display = scanout;
+        tabScreen.classList.toggle("live", !!scanout);
+        canvas.classList.toggle("on", !!scanout);
+        screenEmpty.hidden = !!scanout;
+        if (scanout) {
+          screenW = scanout.width;
+          screenH = scanout.height;
+          if (!displayWorker && (canvas.width !== screenW || canvas.height !== screenH)) {
+            canvas.width = screenW;
+            canvas.height = screenH;
+          }
+        }
+        if (displayWorker) displayWorker.postMessage({ method: "scanout", scanout });
+      };
+      // For tests: read a pixel (0xRRGGBB) from the scanout buffer.
+      window.wlTest.pixel = (x, y) => {
+        if (!scanout) return -1;
+        const view = new DataView(kernelMemory.buffer);
+        return view.getUint32(scanout.addr + y * scanout.pitch + x * 4, true) & 0xffffff;
+      };
+
+      // ---- Input: canvas events become evdev events (drivers/input/misc/wasm_input.c).
+      // Device 0 is the keyboard, device 1 an absolute pointer (0..32767 on both axes).
+      const EV_SYN = 0, EV_KEY = 1, EV_REL = 2, EV_ABS = 3;
+      const KEYS = {
+        Escape: 1, Digit1: 2, Digit2: 3, Digit3: 4, Digit4: 5, Digit5: 6, Digit6: 7, Digit7: 8, Digit8: 9,
+        Digit9: 10, Digit0: 11, Minus: 12, Equal: 13, Backspace: 14, Tab: 15, KeyQ: 16, KeyW: 17, KeyE: 18,
+        KeyR: 19, KeyT: 20, KeyY: 21, KeyU: 22, KeyI: 23, KeyO: 24, KeyP: 25, BracketLeft: 26,
+        BracketRight: 27, Enter: 28, ControlLeft: 29, KeyA: 30, KeyS: 31, KeyD: 32, KeyF: 33, KeyG: 34,
+        KeyH: 35, KeyJ: 36, KeyK: 37, KeyL: 38, Semicolon: 39, Quote: 40, Backquote: 41, ShiftLeft: 42,
+        Backslash: 43, KeyZ: 44, KeyX: 45, KeyC: 46, KeyV: 47, KeyB: 48, KeyN: 49, KeyM: 50, Comma: 51,
+        Period: 52, Slash: 53, ShiftRight: 54, NumpadMultiply: 55, AltLeft: 56, Space: 57, CapsLock: 58,
+        F1: 59, F2: 60, F3: 61, F4: 62, F5: 63, F6: 64, F7: 65, F8: 66, F9: 67, F10: 68, NumLock: 69,
+        ScrollLock: 70, Numpad7: 71, Numpad8: 72, Numpad9: 73, NumpadSubtract: 74, Numpad4: 75, Numpad5: 76,
+        Numpad6: 77, NumpadAdd: 78, Numpad1: 79, Numpad2: 80, Numpad3: 81, Numpad0: 82, NumpadDecimal: 83,
+        IntlBackslash: 86, F11: 87, F12: 88, NumpadEnter: 96, ControlRight: 97, NumpadDivide: 98,
+        PrintScreen: 99, AltRight: 100, Home: 102, ArrowUp: 103, PageUp: 104, ArrowLeft: 105,
+        ArrowRight: 106, End: 107, ArrowDown: 108, PageDown: 109, Insert: 110, Delete: 111, Pause: 119,
+        MetaLeft: 125, MetaRight: 126, ContextMenu: 127,
+      };
+      const BUTTONS = [0x110, 0x112, 0x111];  // BTN_LEFT, BTN_MIDDLE, BTN_RIGHT by PointerEvent.button
+      const attachInput = (os) => {
+        const send = (dev, type, code, value) => os.input_event(dev, type, code, value);
+        const sync = (dev) => send(dev, EV_SYN, 0, 0);
+        const pressed = new Set();
+        canvas.addEventListener("keydown", (e) => {
+          const code = KEYS[e.code];
+          if (code === undefined) return;
+          e.preventDefault();
+          if (e.repeat) return;  // the kernel does its own key repeat
+          pressed.add(code);
+          send(0, EV_KEY, code, 1); sync(0);
+        });
+        canvas.addEventListener("keyup", (e) => {
+          const code = KEYS[e.code];
+          if (code === undefined) return;
+          e.preventDefault();
+          pressed.delete(code);
+          send(0, EV_KEY, code, 0); sync(0);
+        });
+        canvas.addEventListener("blur", () => {
+          for (const code of pressed) send(0, EV_KEY, code, 0);
+          if (pressed.size) sync(0);
+          pressed.clear();
+        });
+        // The canvas is letterboxed (object-fit: contain), so map through the drawn area.
+        const move = (e) => {
+          const r = canvas.getBoundingClientRect();
+          const scale = Math.min(r.width / screenW, r.height / screenH);
+          const w = screenW * scale, h = screenH * scale;
+          const x = Math.min(Math.max((e.clientX - r.left - (r.width - w) / 2) / w, 0), 1);
+          const y = Math.min(Math.max((e.clientY - r.top - (r.height - h) / 2) / h, 0), 1);
+          send(1, EV_ABS, 0, Math.round(x * 32767));
+          send(1, EV_ABS, 1, Math.round(y * 32767));
+        };
+        canvas.addEventListener("pointermove", (e) => { move(e); sync(1); });
+        canvas.addEventListener("pointerdown", (e) => {
+          canvas.focus();
+          canvas.setPointerCapture(e.pointerId);
+          move(e);
+          send(1, EV_KEY, BUTTONS[e.button] || BUTTONS[0], 1); sync(1);
+          e.preventDefault();
+        });
+        canvas.addEventListener("pointerup", (e) => {
+          move(e);
+          send(1, EV_KEY, BUTTONS[e.button] || BUTTONS[0], 0); sync(1);
+        });
+        canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+        canvas.addEventListener("wheel", (e) => {
+          e.preventDefault();
+          if (e.deltaY) send(1, EV_REL, 8, e.deltaY > 0 ? -1 : 1);   // REL_WHEEL
+          if (e.deltaX) send(1, EV_REL, 6, e.deltaX > 0 ? 1 : -1);   // REL_HWHEEL
+          sync(1);
+        }, { passive: false });
+      };
+
+      if (!window.crossOriginIsolated) {
+        log("Note: page is not cross-origin isolated yet (the service worker may reload it once).");
+      }
+
+      try {
+        const fetchBytes = async (url) => {
+          const r = await fetch(url + "?v=" + VERSION);
+          if (!r.ok) throw new Error("Failed to fetch " + url + " (" + r.status + ")");
+          return new Uint8Array(await r.arrayBuffer());
+        };
+
+        setStatus("Compiling kernel...");
+        const vmlinux = await WebAssembly.compileStreaming(fetch("vmlinux.wasm?v=" + VERSION));
+
+        // The boot image is the base system followed by the package repo. Linux accepts
+        // several (compressed) cpio archives back to back, later files win.
+        setStatus("Loading system + packages...");
+        const parts = [await fetchBytes("initramfs.cpio.gz")];
+        try {
+          parts.push(await fetchBytes("pkg-repo.cpio.gz"));
+        } catch (e) {
+          log("No package repo found (" + e.message + "), booting without it.");
+        }
+        const total = parts.reduce((n, p) => n + p.length, 0);
+        const initrd = new Uint8Array(total);
+        let offset = 0;
+        for (const p of parts) { initrd.set(p, offset); offset += p.length; }
+
+        // Every process/thread gets a CPU (a browser thread) of its own while there are free ones; past
+        // wasm_user_cpus they share. Starting a CPU costs a few browser threads, so scale with the device.
+        const userCpus = Math.min(48, Math.max(8, 2 * (navigator.hardwareConcurrency || 4)));
+        const boot_cmdline =
+          "maxcpus=3 nohz_full=0,2-63 rcu_nocbs=0,2-63 root=/dev/ram0 rootfstype=ramfs init=/init console=hvc console=ttyS0" +
+          " wasm_user_cpus=" + userCpus;
+
+        setStatus("Booting...");
+        const os = await linux("linux-worker.js?v=" + VERSION, variant, vmlinux, boot_cmdline, initrd.buffer, log, console_write);
+        term.onData(data => os.key_input(data));
+        window.wlTest.send = (data) => os.key_input(data);
+        window.wlTest.input = (dev, type, code, value) => os.input_event(dev, type, code, value);
+        attachInput(os);
+      } catch (error) {
+        setStatus("Failed: " + error.message, "bad");
+        log("Wasm Linux failed (" + error.name + "): " + error.message + "\n" + error.stack);
+        throw error;
+      }
+    }, false);
+  </script>
+</body>
+</html>

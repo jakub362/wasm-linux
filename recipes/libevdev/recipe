@@ -1,0 +1,13 @@
+name=libevdev
+version=1.13.7
+kind=lib
+desc="Wrapper library for evdev input devices"
+source="https://www.freedesktop.org/software/libevdev/libevdev-1.13.7.tar.xz|0caf824971108f15bb2ad356433bae198d7d3bf1e82d43f63626e069e060bfa6"
+
+build() {
+	wl_meson -Dtests=disabled -Dtools=disabled -Ddocumentation=disabled
+}
+
+package() {
+	wl_meson_install
+}

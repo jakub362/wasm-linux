@@ -1,0 +1,10 @@
+
+  Wasm Linux - the real Linux kernel, compiled to WebAssembly
+  ---------------------------------------------------------------
+  pkg list            apps you can install
+  pkg install figlet  install one (native Wasm, no emulation)
+  pkg install cc      C compiler (clang, runs in your browser)
+  pkg install drmdemo graphics test: open the Screen tab, run drmdemo
+  startwl             Wayland: pkg install tinywl wl-demo, then startwl
+  pkg doctor          status of native + x86-64 modes
+

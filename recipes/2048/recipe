@@ -1,0 +1,14 @@
+name=2048
+version=git
+mode=native
+desc="The 2048 game in your terminal (arrow keys / wasd)"
+depends=""
+source="git+https://github.com/mevdschee/2048.c.git"
+
+build() {
+	$CC $CFLAGS -std=c99 -o 2048 2048.c $LDFLAGS
+}
+
+package() {
+	install -Dm755 2048 "$pkgdir/usr/bin/2048"
+}

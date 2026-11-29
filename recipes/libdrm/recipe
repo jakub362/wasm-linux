@@ -1,0 +1,18 @@
+name=libdrm
+version=2.4.134
+kind=lib
+desc="Userspace interface to the kernel's DRM/KMS (display) API"
+source="https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz|ac5e74d157830eb8bee44c6a6bf3ad49774ef0dd2a72bdad74a8f20308b52a95"
+
+build() {
+	# Only the core library: Wasm Linux's display (wasmdrm) needs no GPU vendor parts.
+	wl_meson -Dintel=disabled -Dradeon=disabled -Damdgpu=disabled -Dnouveau=disabled \
+		-Dvmwgfx=disabled -Domap=disabled -Dexynos=disabled -Dfreedreno=disabled \
+		-Dtegra=disabled -Dvc4=disabled -Detnaviv=disabled -Dcairo-tests=disabled \
+		-Dman-pages=disabled -Dvalgrind=disabled -Dinstall-test-programs=false \
+		-Dudev=false -Dtests=false
+}
+
+package() {
+	wl_meson_install
+}

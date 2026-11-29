@@ -1,0 +1,19 @@
+name=figlet
+version=2.2.5
+mode=native
+desc="Big ASCII-art letters: figlet Hello"
+depends=""
+source="git+https://github.com/cmatsuoka/figlet.git#2.2.5"
+
+# figlet uses glibc's __BEGIN_DECLS/__END_DECLS, musl doesn't define them.
+build() {
+	make figlet CC="$CC" LD="$CC" LDFLAGS="$LDFLAGS" \
+		CFLAGS="$CFLAGS -D__BEGIN_DECLS= -D__END_DECLS= -Wno-implicit-function-declaration" \
+		DEFAULTFONTDIR=/usr/share/figlet
+}
+
+package() {
+	install -Dm755 figlet "$pkgdir/usr/bin/figlet"
+	mkdir -p "$pkgdir/usr/share/figlet"
+	cp fonts/*.flf fonts/*.flc "$pkgdir/usr/share/figlet/"
+}

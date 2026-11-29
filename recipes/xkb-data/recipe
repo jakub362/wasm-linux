@@ -1,0 +1,18 @@
+name=xkb-data
+version=2.41
+mode=native
+desc="Keyboard layouts (xkeyboard-config data)"
+source=""
+
+# The data is architecture independent; this takes it from the build machine's
+# xkb-data package (Debian/Ubuntu: apt install xkb-data).
+build() {
+	[ -d /usr/share/X11/xkb/symbols ] || { echo "install xkb-data on the build machine"; return 1; }
+}
+
+package() {
+	mkdir -p "$pkgdir/usr/share/X11/xkb"
+	for d in compat keycodes rules symbols types; do
+		cp -a "/usr/share/X11/xkb/$d" "$pkgdir/usr/share/X11/xkb/"
+	done
+}

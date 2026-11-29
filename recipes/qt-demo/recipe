@@ -1,0 +1,18 @@
+name=qt-demo
+version=1.0
+mode=native
+desc="A Qt 6 Widgets app: button, text field, slider, animated drawing (run: startwl qt-demo)"
+depends="fonts-dejavu"
+makedepends="qtbase"
+source="local:$recipedir/src"
+
+build() {
+	wl_cmake -DQT_HOST_PATH="$WL_HOST/qt6" || return 1
+}
+
+package() {
+	install -Dm755 _build/qt-demo "$pkgdir/usr/bin/qt-demo" || return 1
+	# Function names (the "name" section) are 13 MB of a Qt program; the boot
+	# download carries every package. WL_KEEP_NAMES=1 keeps them for stack traces.
+	[ "${WL_KEEP_NAMES:-0}" = 1 ] || "$REAL_LLVM/llvm-objcopy" --remove-section=name "$pkgdir/usr/bin/qt-demo"
+}

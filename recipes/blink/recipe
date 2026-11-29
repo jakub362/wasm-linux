@@ -1,0 +1,32 @@
+name=blink
+version=1.1.0-git
+mode=native
+desc="x86-64 Linux emulator (Blink): runs x86-64 apps, mode 2"
+depends=""
+source="git+https://github.com/jart/blink.git"
+
+# Blink's configure runs test programs, so configure against the build
+# machine's compiler, then point the build at the Wasm toolchain.
+# Patches (patches/blink): NOMMU-friendly address space probing, private
+# copies for file mappings, mprotect() emulation.
+build() {
+	for p in "$recipedir"/../../patches/blink/*.patch; do
+		git apply "$p"
+	done
+	CC=gcc MODE=rel ./configure --disable-jit --disable-threads --disable-fork \
+		--disable-sockets --disable-metal --disable-ancillary --disable-overlays
+	sed -i \
+		-e "s|^CC = .*|CC = $CC|" \
+		-e "s|^AR = .*|AR = $AR|" \
+		-e "s|^CFLAGS = .*|CFLAGS = -fno-common -O2 -Wno-strict-aliasing|" \
+		-e "s|^UOPFLAGS = .*|UOPFLAGS = -fno-stack-protector -O2|" \
+		-e "s|^LDFLAGS = .*|LDFLAGS = |" \
+		-e "s|^LDLIBS = .*|LDLIBS = -lm|" \
+		-e "s|^ZLIB = .*|ZLIB = o/rel/third_party/libz/zlib.a|" \
+		config.mk
+	make MODE=rel -j"$WL_JOBS" o/rel/blink/blink
+}
+
+package() {
+	install -Dm755 o/rel/blink/blink "$pkgdir/usr/bin/blink"
+}

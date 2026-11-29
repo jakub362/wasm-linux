@@ -1,0 +1,35 @@
+name=sqlite
+version=3.54.1
+mode=native
+desc="SQLite database shell (sqlite3)"
+depends=""
+source="https://sqlite.org/2026/sqlite-amalgamation-3540100.zip|0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9"
+
+# The Wasm kernel is built without file locking (no fcntl locks), so the
+# shell switches SQLite to the "unix-dotfile" VFS (lock directories) at startup.
+# No threads, no mmap (NOMMU kernel), no extension loading.
+build() {
+	cat > wl_init.c <<'EOF'
+#include "sqlite3.h"
+int wl_sqlite_init(const char *unused)
+{
+	sqlite3_vfs *vfs = sqlite3_vfs_find("unix-dotfile");
+	(void)unused;
+	if (vfs)
+		sqlite3_vfs_register(vfs, 1);
+	return SQLITE_OK;
+}
+EOF
+	$CC $CFLAGS \
+		-DSQLITE_THREADSAFE=0 \
+		-DSQLITE_OMIT_LOAD_EXTENSION \
+		-DSQLITE_MAX_MMAP_SIZE=0 \
+		-DSQLITE_DEFAULT_MEMSTATUS=0 \
+		-DSQLITE_EXTRA_INIT=wl_sqlite_init \
+		-DHAVE_USLEEP=1 \
+		-o sqlite3 shell.c sqlite3.c wl_init.c $LDFLAGS
+}
+
+package() {
+	install -Dm755 sqlite3 "$pkgdir/usr/bin/sqlite3"
+}

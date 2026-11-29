@@ -1,0 +1,96 @@
+From 27f5cf4fea555c91b708ba12454eea19d09fa3d8 Mon Sep 17 00:00:00 2001
+From: Wasm-Linux <wasm-linux@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 11:11:59 +0100
+Subject: [PATCH 4/4] wasm: take pending interrupts on the syscall path
+
+Wasm cannot interrupt running code, so a CPU only noticed its interrupts
+(IPIs, its local timer) in the idle loop. A CPU busy with a user task
+never took them: tasks woken onto it starved until that task blocked,
+and it got no timer ticks for time slicing. Take pending interrupts
+before every return to user mode from a syscall.
+---
+ arch/wasm/include/asm/smp.h |  1 +
+ arch/wasm/kernel/smp.c      | 34 ++++++++++++++++++++++++++++++++++
+ arch/wasm/kernel/traps.c    |  2 ++
+ 3 files changed, 37 insertions(+)
+
+diff --git a/arch/wasm/include/asm/smp.h b/arch/wasm/include/asm/smp.h
+index b2ac289b9..2168b93b2 100644
+--- a/arch/wasm/include/asm/smp.h
++++ b/arch/wasm/include/asm/smp.h
+@@ -20,6 +20,7 @@ static inline void arch_send_call_function_ipi_mask(const struct cpumask *mask)
+ }
+ 
+ void run_all_irqs(void);
++void wasm_take_pending_irqs(void);
+ 
+ #endif /* !CONFIG_SMP */
+ 
+diff --git a/arch/wasm/kernel/smp.c b/arch/wasm/kernel/smp.c
+index 55d24e6f7..1b952d142 100644
+--- a/arch/wasm/kernel/smp.c
++++ b/arch/wasm/kernel/smp.c
+@@ -347,6 +347,40 @@ void arch_cpu_idle(void)
+ 	}
+ }
+ 
++/*
++ * Wasm cannot interrupt running code, so a CPU only notices its interrupts
++ * (IPIs, its local timer) in the idle loop. A CPU busy with a user task would
++ * never take them: tasks woken onto it (kthreads, input, the compositor...)
++ * starved until that task blocked, and it never got timer ticks for time
++ * slicing. Take them whenever the running task makes a syscall instead.
++ *
++ * Called on the syscall path, in kernel mode with interrupts enabled.
++ */
++void wasm_take_pending_irqs(void)
++{
++	int cpu = raw_smp_processor_id();
++	atomic64_t *raised_irqs_ptr = per_cpu_ptr(&raised_irqs, cpu);
++	atomic64_t *expiry_ptr = per_cpu_ptr(&local_timer_expiries, cpu);
++	long long expiry = atomic64_read(expiry_ptr);
++	u64 pending_irqs;
++	int irq_nr;
++
++	if (irqs_disabled())
++		return;
++
++	if (expiry >= 0LL && safe_now() >= expiry &&
++	    atomic64_cmpxchg(expiry_ptr, expiry, TIMER_NEVER_EXPIRE) == expiry)
++		raise_interrupt(cpu, WASM_IRQ_TIMER);
++
++	if (!atomic64_read(raised_irqs_ptr))
++		return;
++
++	pending_irqs = (u64)atomic64_xchg(raised_irqs_ptr, 0LL);
++	for (irq_nr = 0; pending_irqs; pending_irqs >>= 1, irq_nr++)
++		if (pending_irqs & 1ULL)
++			do_irq_stacked(irq_nr);
++}
++
+ /*
+  * IRQ_CPU should be clear of tasks, but sometimes someone may schedule
+  * something. In severe cases (e.g. some KUnit tests that create thread pools on
+diff --git a/arch/wasm/kernel/traps.c b/arch/wasm/kernel/traps.c
+index 85d75544c..f6c9c69dd 100644
+--- a/arch/wasm/kernel/traps.c
++++ b/arch/wasm/kernel/traps.c
+@@ -5,6 +5,7 @@
+ #include <asm/cpuflags.h>
+ #include <asm/entry.h>
+ #include <asm/processor.h>
++#include <asm/smp.h>
+ #include <asm/ptrace.h>
+ #include <asm/syscall.h>
+ 
+@@ -50,6 +51,7 @@ static inline void _exception_exit(struct pt_regs *regs)
+ 					}					\
+ 				}						\
+ 										\
++				wasm_take_pending_irqs();			\
+ 				syscall_exit_to_user_mode(regs);		\
+ 										\
+ 				switch (regs->syscall_ret) {			\
+-- 
+2.43.0
+

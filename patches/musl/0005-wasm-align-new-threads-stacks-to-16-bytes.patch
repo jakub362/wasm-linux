@@ -1,0 +1,35 @@
+From 982e15ba9ac8453c66e52238a6929be140f114fa Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Sun, 29 Nov 2026 09:27:03 +0100
+Subject: [PATCH 5/5] wasm: align new threads' stacks to 16 bytes
+
+pthread_create() aligns the stack it hands to __clone to a word only;
+other ports' __clone align it to what the ABI wants. On Wasm the child
+started with a stack pointer off by 4, 8 or 12 from 16. Code compiled
+for an aligned stack then read and wrote some locals at the wrong place:
+in Qt, a thread posting an event unlocked a mutex 36 bytes away from the
+one it had locked, and the next lock waited forever.
+---
+ src/thread/wasm/clone.S | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/thread/wasm/clone.S b/src/thread/wasm/clone.S
+index 566f15d..0323455 100644
+--- a/src/thread/wasm/clone.S
++++ b/src/thread/wasm/clone.S
+@@ -105,7 +105,12 @@ _Clone:
+ 		br_if 0		/* if (stack == NULL): break to block 0; */
+ 				/* else if (stack != NULL): */
+ 
++		/* The ABI wants a 16-byte aligned stack; pthread_create() only
++		 * aligns to a word. (A misaligned stack breaks code that the
++		 * compiler laid out for an aligned one.) */
+ 		local.get 1
++		iLONG.const -16
++		iLONG.and
+ 		iLONG.const 16
+ 		iLONG.sub
+ 		local.tee 7
+-- 
+2.43.0
+

@@ -1,0 +1,16 @@
+name=drmdemo
+version=1.0
+mode=native
+desc="Display and input test: draws through DRM/KMS, prints evdev events"
+depends=""
+source="local:$recipedir/src"
+
+build() {
+	$CC $CFLAGS -o drmdemo drmdemo.c $LDFLAGS
+	$CC $CFLAGS -o evdump evdump.c $LDFLAGS
+}
+
+package() {
+	install -Dm755 drmdemo "$pkgdir/usr/bin/drmdemo"
+	install -Dm755 evdump "$pkgdir/usr/bin/evdump"
+}

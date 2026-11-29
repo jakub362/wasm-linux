@@ -1,0 +1,14 @@
+# DejaVu fonts, where Qt (without fontconfig) looks for fonts: /usr/lib/fonts.
+name=fonts-dejavu
+version=2.37
+desc="DejaVu Sans, Sans Mono and Serif fonts (used by Qt apps)"
+source="https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2|fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7"
+
+package() {
+	local f
+	for f in DejaVuSans DejaVuSans-Bold DejaVuSans-Oblique DejaVuSans-BoldOblique \
+		DejaVuSansMono DejaVuSansMono-Bold DejaVuSerif DejaVuSerif-Bold; do
+		install -Dm644 "ttf/$f.ttf" "$pkgdir/usr/lib/fonts/$f.ttf" || return 1
+	done
+	install -Dm644 LICENSE "$pkgdir/usr/share/licenses/fonts-dejavu/LICENSE"
+}

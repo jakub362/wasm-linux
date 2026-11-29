@@ -1,0 +1,30 @@
+From 12f4e9929f562b7806e5d1c1712da5b22a0c24ec Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Fri, 27 Nov 2026 22:47:33 +0100
+Subject: [PATCH] map: treat Linux/Wasm like Emscripten when sizing the address
+ space
+
+Linux/Wasm is a NOMMU kernel, so probing with MAP_FIXED mmap fails and
+Blink aborted at startup. Wasm has a 32-bit address space either way.
+---
+ blink/map.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/blink/map.c b/blink/map.c
+index b25aa74..a7d3b57 100644
+--- a/blink/map.c
++++ b/blink/map.c
+@@ -99,7 +99,9 @@ static void *PortableMmap(void *addr,     //
+ }
+ 
+ static int GetBitsInAddressSpace(void) {
+-#ifdef __EMSCRIPTEN__
++#if defined(__EMSCRIPTEN__) || defined(__wasm__)
++  // Wasm hosts (Emscripten, Linux/Wasm) have a 32-bit address space and
++  // no MAP_FIXED to probe with (Linux/Wasm is NOMMU).
+   return 32;
+ #else
+   int i;
+-- 
+2.43.0
+

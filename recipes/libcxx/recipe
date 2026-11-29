@@ -1,0 +1,58 @@
+name=libcxx
+version=18.1.2
+kind=lib
+desc="C++ standard library: libc++, libc++abi, libunwind (Wasm exception handling)"
+# Built from the linux-wasm LLVM tree that the toolchain itself comes from.
+source=""
+
+build() {
+	local src="$LW_WORKSPACE/src/llvm" llvm="$PWD/llvm" d
+	[ -d "$src/libcxx" ] || { echo "LLVM sources not found in $src"; return 1; }
+	# A copy of the runtime sources (the toolchain's tree stays untouched), with
+	# a fix from later LLVM releases: on Wasm a destructor returns its argument,
+	# which LLVM 18's new __cxa_init_primary_exception() forgot.
+	mkdir -p llvm/llvm
+	for d in runtimes cmake libcxx libcxxabi libunwind; do cp -a "$src/$d" llvm/; done
+	cp -a "$src/llvm/cmake" "$src/llvm/utils" llvm/llvm/
+	(cd llvm && patch -p1 < "$recipedir/0001-wasm-destructor-type-in-cxa_init_primary_exception.patch") || return 1
+	# The C++ compiler must not look for the C++ library it is building.
+	export WL_CXX_BOOTSTRAP=1
+
+	# libunwind: only the Wasm exception handling part (like Emscripten); the
+	# native unwinder doesn't support Wasm.
+	mkdir -p unwind
+	# (_LIBUNWIND_HIDE_SYMBOLS: Wasm objects are neither ELF nor Mach-O, and the
+	# header would fall back to Windows' __declspec otherwise.)
+	$CC $CFLAGS -DNDEBUG -fwasm-exceptions -D__USING_WASM_EXCEPTIONS__ -D_LIBUNWIND_HIDE_SYMBOLS \
+		-I"$llvm/libunwind/include" -I"$llvm/libunwind/src" \
+		-c "$llvm/libunwind/src/Unwind-wasm.c" -o unwind/Unwind-wasm.o || return 1
+	$AR rcs unwind/libunwind.a unwind/Unwind-wasm.o || return 1
+
+	cmake -G Ninja -S "$llvm/runtimes" -B _build \
+		-DCMAKE_TOOLCHAIN_FILE="$WL_CMAKE_TOOLCHAIN" \
+		-DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+		-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+		-DCMAKE_CXX_FLAGS="-I$llvm/libunwind/include" \
+		-DLLVM_ENABLE_RUNTIMES="libcxxabi;libcxx" \
+		-DLIBCXXABI_ENABLE_SHARED=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF \
+		-DLIBCXXABI_USE_LLVM_UNWINDER=OFF \
+		-DLIBCXX_ENABLE_SHARED=OFF -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXX_INCLUDE_BENCHMARKS=OFF \
+		-DLIBCXX_INCLUDE_DOCS=OFF -DLIBCXX_HAS_MUSL_LIBC=ON -DLIBCXX_CXX_ABI=libcxxabi \
+		-DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF \
+		-DLIBCXXABI_USE_COMPILER_RT=OFF -DLIBCXX_USE_COMPILER_RT=OFF \
+		-DLIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=OFF \
+		|| return 1
+	# (Checks here only compile, they don't link, so every function "exists":
+	# musl has no __cxa_thread_atexit_impl, libc++abi has its own fallback.)
+	ninja -C _build -j"$WL_JOBS" cxx cxxabi || return 1
+}
+
+package() {
+	local llvm="$PWD/llvm"
+	DESTDIR="$WL_DEPS" ninja -C _build install-cxxabi install-cxx
+	install -Dm644 unwind/libunwind.a "$WL_DEPS/usr/lib/libunwind.a" || return 1
+	install -Dm644 "$llvm/libunwind/include/unwind.h" "$WL_DEPS/usr/include/unwind.h"
+	install -Dm644 "$llvm/libunwind/include/__libunwind_config.h" "$WL_DEPS/usr/include/__libunwind_config.h"
+	install -Dm644 "$llvm/libunwind/include/unwind_itanium.h" "$WL_DEPS/usr/include/unwind_itanium.h"
+	install -Dm644 "$llvm/libunwind/include/unwind_arm_ehabi.h" "$WL_DEPS/usr/include/unwind_arm_ehabi.h"
+}

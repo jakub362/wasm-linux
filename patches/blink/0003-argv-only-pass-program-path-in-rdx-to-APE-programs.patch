@@ -1,0 +1,35 @@
+From 83486aa308886cc8b7f3e1f1d4a3dc2f6caadfef Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Sat, 28 Nov 2026 10:20:19 +0100
+Subject: [PATCH] argv: only pass the program path in %rdx to APE programs
+
+The x86-64 SysV ABI puts an atexit() function (or zero) in %rdx at process
+entry, and Linux sets it to zero for static programs. Blink always stored a
+pointer to the program path there. glibc's __libc_start_main registers a
+non-zero %rdx with __cxa_atexit, so glibc programs jumped into the path
+string at exit and died with SIGSEGV. Keep the path for Cosmopolitan (APE)
+binaries, which use it, and pass zero otherwise.
+---
+ blink/argv.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/blink/argv.c b/blink/argv.c
+index 11c77c9..e69c85a 100644
+--- a/blink/argv.c
++++ b/blink/argv.c
+@@ -113,7 +113,11 @@ void LoadArgv(struct Machine *m, char *execfn, char *prog, char **args,
+   while ((sp - nall * sizeof(i64)) & (STACKALIGN - 1)) --sp;
+   sp -= nall * sizeof(i64);
+   Write64(m->sp, sp);
+-  Write64(m->dx, dx);
++  // Cosmopolitan (APE) programs get their path in %rdx. Everything else
++  // follows the x86-64 ABI, where %rdx is an atexit() function or zero:
++  // glibc 2.39+ registers any non-zero %rdx and called the path string at
++  // exit, so ordinary programs crashed when they returned from main().
++  Write64(m->dx, m->system->iscosmo ? dx : 0);
+   Write64(m->di, 0); /* or ape detects freebsd */
+   bytes = (u8 *)malloc(nall * 8);
+   for (i = 0; i < nall; ++i) {
+-- 
+2.43.0
+

@@ -1,0 +1,214 @@
+From 778187f1cb38dde858e6363964937e7de321073d Mon Sep 17 00:00:00 2001
+From: Wasm-Linux <wasm-linux@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 11:55:22 +0100
+Subject: [PATCH 6/6] wasm: wall clock, large contiguous blocks, shared CPUs
+ for user tasks
+
+- read_persistent_clock64(): the host clock counts nanoseconds since the
+  epoch, so the date no longer starts at 1970.
+- ARCH_FORCE_MAX_ORDER=15: without an MMU every mapping is physically
+  contiguous; allow blocks up to 128 MiB instead of 4 MiB.
+- User tasks got a CPU each and fork/clone failed with EAGAIN once the
+  64 CPUs ran out (about 60 threads system-wide). Use at most
+  wasm_user_cpus= CPUs for user tasks, then let new tasks share the least
+  busy one.
+---
+ arch/wasm/Kconfig          |  9 ++++
+ arch/wasm/kernel/process.c | 92 +++++++++++++++++++++++++-------------
+ arch/wasm/kernel/time.c    | 12 +++++
+ 3 files changed, 81 insertions(+), 32 deletions(-)
+
+diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
+index 37dcf36c1..3fddd0c29 100644
+--- a/arch/wasm/Kconfig
++++ b/arch/wasm/Kconfig
+@@ -80,6 +80,15 @@ config NR_CPUS
+ 	range 1 8192
+ 	default 64
+ 
++config ARCH_FORCE_MAX_ORDER
++	int "Order of the largest physically contiguous allocation"
++	default "15"
++	help
++	  Without an MMU every mapping (a big malloc, a shared memory file, a
++	  framebuffer) needs physically contiguous memory, so the page
++	  allocator must be able to hand out large blocks. 15 means 128 MiB
++	  (the generic default of 10 allows only 4 MiB).
++
+ config GENERIC_CSUM
+ 	def_bool y
+ 
+diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
+index 2f7a4df6a..f4ff57bdc 100644
+--- a/arch/wasm/kernel/process.c
++++ b/arch/wasm/kernel/process.c
+@@ -6,11 +6,14 @@
+ #include <linux/sched/debug.h>
+ #include <linux/sched/task_stack.h>
+ #include <linux/printk.h>
++#include <linux/init.h>
++#include <linux/cpu.h>
++#include <linux/mutex.h>
++#include <linux/kstrtox.h>
+ #include <asm/cpuflags.h>
+ #include <asm/entry.h>
+ #include <asm/wasm.h>
+ 
+-static cpumask_t user_cpus = CPU_MASK_NONE;
+ 
+ struct task_struct *__sched
+ __switch_to(struct task_struct *prev_task, struct task_struct *next_task)
+@@ -88,56 +91,81 @@ __switch_to(struct task_struct *prev_task, struct task_struct *next_task)
+ 	return last_task;
+ }
+ 
++/*
++ * User tasks are pinned to a CPU each: Wasm code can't be interrupted, so a
++ * task gets a CPU (a host thread) of its own when one is free and can't stall
++ * others with a busy loop. Bringing up a CPU is costly in the browser (host
++ * threads for the CPU and its per-CPU kthreads), so at most wasm_user_cpus=
++ * CPUs are used for user tasks. Past that, new tasks share the least busy CPU
++ * (instead of fork/clone failing with EAGAIN). Tasks sharing a CPU switch on
++ * syscalls, where pending interrupts are taken (see wasm_take_pending_irqs()).
++ */
++static atomic_t user_cpu_tasks[NR_CPUS];
++static unsigned int max_user_cpus = NR_CPUS;
++static DEFINE_MUTEX(user_cpus_mutex);
++
++static int __init setup_user_cpus(char *s)
++{
++	unsigned int n;
++
++	if (!kstrtouint(s, 0, &n) && n > 0)
++		max_user_cpus = n;
++	return 1;
++}
++__setup("wasm_user_cpus=", setup_user_cpus);
++
+ static int user_task_set_affinity(struct task_struct *p)
+ {
+-	/*
+-	 * TODO: This function needs a review of proper approach and locking!
+-	 * It's probably best to take a step back and think about how this
+-	 * should be implemented properly in the first place, instead of adding
+-	 * band aid on top of about every line that violates this and that. That
+-	 * includes fixing release_thread() and garbage collecting unused CPUs.
+-	 *
+-	 * We may also have to move kthreads to IRQ_CPU (with an option of the
+-	 * boot cpu before IRQ_CPU is up) in case they risk getting blocked.
+-	 */
+-	int retval;
+-	int cpu;
++	unsigned int best_count = UINT_MAX, used = 0;
++	int cpu, best = -1, retval;
+ 
+ 	/* Kthreads can be allowed to run on any online CPU. */
+ 	if (p->flags & PF_KTHREAD)
+ 		return 0;
+ 
+-hack:
+-	cpu = cpumask_first_zero(&user_cpus);
+-	if (cpu >= nr_cpu_ids)
+-		return -EBUSY;
+-
+-	if(cpu == IRQ_CPU) {
+-		/* TODO: We should mark IRQ_CPU as taken at boot instead. */
+-		cpumask_set_cpu(cpu, &user_cpus);
+-		goto hack;
++	mutex_lock(&user_cpus_mutex);
++	for (cpu = 0; cpu < nr_cpu_ids && used < max_user_cpus; cpu++) {
++		unsigned int count;
++
++		if (cpu == IRQ_CPU || !cpu_possible(cpu))
++			continue;
++		used++;
++		count = atomic_read(&user_cpu_tasks[cpu]);
++		if (count < best_count) {
++			best = cpu;
++			best_count = count;
++			if (!count)
++				break;
++		}
+ 	}
++	if (best < 0) {
++		mutex_unlock(&user_cpus_mutex);
++		return -EAGAIN;
++	}
++	atomic_inc(&user_cpu_tasks[best]);
+ 
+-	if (!cpu_online(cpu)) {
+-		BUG_ON(!cpu_possible(cpu));
+-
++	if (!cpu_online(best)) {
+ 		/* We should add_cpu(cpu) if we properly supported hotplug... */
+-		retval = cpu_device_up(get_cpu_device(cpu));
++		retval = cpu_device_up(get_cpu_device(best));
+ 		if (retval)
+-			return retval;
++			goto fail;
+ 	}
++	mutex_unlock(&user_cpus_mutex);
+ 
+-	cpumask_set_cpu(cpu, &user_cpus);
+-
+-	retval = set_cpus_allowed_ptr(p, cpumask_of(cpu));
++	retval = set_cpus_allowed_ptr(p, cpumask_of(best));
+ 	if (retval) {
+-		cpumask_clear_cpu(cpu, &user_cpus);
++		atomic_dec(&user_cpu_tasks[best]);
+ 		return retval;
+ 	}
+ 
+ 	p->flags |= PF_NO_SETAFFINITY;
+ 
+ 	return 0;
++
++fail:
++	atomic_dec(&user_cpu_tasks[best]);
++	mutex_unlock(&user_cpus_mutex);
++	return retval;
+ }
+ 
+ asmlinkage unsigned
+@@ -253,7 +281,7 @@ void release_thread(struct task_struct *dead_task)
+ 		BUG_ON(dead_task->nr_cpus_allowed != 1);
+ 		BUG_ON(cpumask_first(&dead_task->cpus_mask)
+ 			!= task_thread_info(dead_task)->cpu);
+-		cpumask_clear_cpu(task_thread_info(dead_task)->cpu, &user_cpus);
++		atomic_dec(&user_cpu_tasks[task_thread_info(dead_task)->cpu]);
+ 	}
+ 
+ 	wasm_release_task(dead_task);
+diff --git a/arch/wasm/kernel/time.c b/arch/wasm/kernel/time.c
+index af65bc3f0..16778af17 100644
+--- a/arch/wasm/kernel/time.c
++++ b/arch/wasm/kernel/time.c
+@@ -3,6 +3,8 @@
+ #include <linux/clocksource.h>
+ #include <linux/clockchips.h>
+ #include <linux/interrupt.h>
++#include <linux/time64.h>
++#include <linux/timekeeping.h>
+ 
+ #include <asm/irq.h>
+ #include <asm/smp.h>
+@@ -30,6 +32,16 @@ static int __init wasm_clocksource_init(void)
+ 	return clocksource_register_khz(&wasm_clocksource, 1000000U /* 1 ns */);
+ }
+ 
++/*
++ * Wall clock at boot. The host clock above counts nanoseconds since the Unix
++ * epoch, so it doubles as the "persistent clock" (an RTC on real hardware).
++ * Without it, the date started at 1970.
++ */
++void read_persistent_clock64(struct timespec64 *ts)
++{
++	*ts = ns_to_timespec64(wasm_cpu_clock_get_monotonic());
++}
++
+ /* Wasm clock event: derived from Wasm atomic wait timeouts (in smp.c). */
+ 
+ static int wasm_clockevent_set_next_event(unsigned long delta,
+-- 
+2.43.0
+

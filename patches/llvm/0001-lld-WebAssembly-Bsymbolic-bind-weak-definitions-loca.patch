@@ -1,0 +1,38 @@
+From 4c9fe46d3079ad5d1ba8fa4a9d70a8a7093fad26 Mon Sep 17 00:00:00 2001
+From: Wasm-Linux <wasm-linux@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 20:41:50 +0100
+Subject: [PATCH 1/2] [lld][WebAssembly] -Bsymbolic: bind weak definitions
+ locally too
+
+With -shared, a weakly defined function was both imported and exported so
+that another module could override it, even with -Bsymbolic, which is
+supposed to bind every symbol defined in the module to that definition
+(and already does so for GOT accesses). C++ code is full of weak
+definitions (inline functions, template instantiations, operator new),
+so a statically linked C++ program imported hundreds of its own
+functions.
+---
+ lld/wasm/Writer.cpp | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/lld/wasm/Writer.cpp b/lld/wasm/Writer.cpp
+index b17a680fb..af5dce638 100644
+--- a/lld/wasm/Writer.cpp
++++ b/lld/wasm/Writer.cpp
+@@ -955,9 +955,10 @@ static bool shouldImport(Symbol *sym) {
+ 
+   // When a symbol is weakly defined in a shared library we need to allow
+   // it to be overridden by another module so need to both import
+-  // and export the symbol.
+-  if (config->shared && sym->isWeak() && !sym->isUndefined() &&
+-      !sym->isHidden())
++  // and export the symbol. Not with -Bsymbolic, which binds every symbol
++  // defined in this module to that definition (as GOT accesses already do).
++  if (config->shared && !config->bsymbolic && sym->isWeak() &&
++      !sym->isUndefined() && !sym->isHidden())
+     return true;
+   if (!sym->isUndefined())
+     return false;
+-- 
+2.43.0
+
