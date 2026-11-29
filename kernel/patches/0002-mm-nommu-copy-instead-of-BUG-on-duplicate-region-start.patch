@@ -23,7 +23,7 @@ index 52b34d131..7558fd065 100644
  # CONFIG_SECTION_MISMATCH_WARN_ONLY is not set
  # CONFIG_RCU_TRACE is not set
  # CONFIG_RUNTIME_TESTING_MENU is not set
-+# SKJ additions
++# binfmt_misc: x86-64 programs run through Blink
 +CONFIG_BINFMT_MISC=y
 +CONFIG_PROC_SYSCTL=y
 +# Wasm Linux additions
