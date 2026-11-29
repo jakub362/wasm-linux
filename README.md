@@ -324,6 +324,14 @@ qt-demo (QtWidgets, raster painting) --Qt Wayland plugin, wl_shm buffers--> tiny
 5. KDE Frameworks, KWin (QPainter) and the Plasma shell
 6. fork, and shared libraries/dlopen
 
+## CI (GitHub Actions)
+
+`.github/workflows/build.yml` builds everything from scratch on a GitHub runner (toolchain, kernel, packages,
+website) and runs the four headless Chrome tests. The LLVM toolchain and the built libraries (`out/deps`,
+`out/host`, Qt included) are cached between runs. Each run publishes `web.tar.gz` (the website),
+`deps.tar.gz` (libraries and build-machine tools, to continue building elsewhere) and the test logs to the
+`ci-latest` release.
+
 ## Hosting
 
 Upload `out/web` to Cloudflare Pages. `_headers` sends the cross-origin isolation

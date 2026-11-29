@@ -1,0 +1,129 @@
+# Builds Wasm Linux from scratch (toolchain, kernel, packages, website) and runs the
+# headless Chrome tests. The LLVM toolchain and the built libraries (Qt and the
+# rest of out/deps, out/host) are cached, so later runs only rebuild what changed.
+# Every run publishes the website and the library bundle to the "ci-latest" release.
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["README.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    env:
+      LW_WORKSPACE: /home/runner/lw
+      LW_ROOT: /home/runner/lw/linux-wasm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift /usr/local/.ghcup
+          df -h /
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q cmake ninja-build pkg-config patch python3 python3-pip build-essential \
+            flex bison bc rsync cpio gzip unzip curl libexpat1-dev xkb-data hwdata
+          pip install --user --break-system-packages "meson>=1.4"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Restore the LLVM toolchain
+        id: llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/lw/install/llvm
+          key: llvm-v1-${{ hashFiles('patches/llvm/**') }}
+
+      - name: Fetch sources
+        run: ./build.sh fetch
+
+      - name: Build LLVM
+        if: steps.llvm.outputs.cache-hit != 'true'
+        run: ./build.sh toolchain
+
+      - name: Save the LLVM toolchain
+        if: steps.llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/lw/install/llvm
+          key: llvm-v1-${{ hashFiles('patches/llvm/**') }}
+
+      - name: Build kernel, musl, BusyBox, system image
+        run: ./build.sh os
+
+      - name: Restore built libraries
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            out/deps
+            out/host
+          key: deps-v1-${{ hashFiles('recipes/**', 'patches/**', 'pkgtools/**') }}
+          restore-keys: deps-v1-
+
+      - name: Build packages
+        id: packages
+        run: ./build.sh packages
+
+      - name: Save built libraries
+        if: always() && steps.packages.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            out/deps
+            out/host
+          key: deps-v1-${{ hashFiles('recipes/**', 'patches/**', 'pkgtools/**') }}
+
+      - name: On-device compiler and website
+        run: |
+          ./build.sh compiler
+          ./build.sh web
+          du -sh out/web out/web/pkgs
+
+      - name: Tests (headless Chrome)
+        id: tests
+        run: |
+          cd test
+          npm install --no-audit --no-fund --silent
+          python3 serve.py 8000 ../out/web > /tmp/serve.log 2>&1 &
+          sleep 2
+          failed=0
+          for t in boot display wayland qt; do
+            echo "::group::$t test"
+            if timeout 1200 node "$t-test.mjs" http://127.0.0.1:8000/ /usr/bin/google-chrome > "/tmp/$t-test.txt" 2>&1; then
+              result=passed
+            else
+              result=FAILED; failed=1
+            fi
+            cat "/tmp/$t-test.txt"
+            echo "::endgroup::"
+            echo "- $t test: $result ($(tail -n 1 "/tmp/$t-test.txt"))" >> "$GITHUB_STEP_SUMMARY"
+            pkill -x chrome || true
+          done
+          exit $failed
+
+      - name: Publish to the ci-latest release
+        if: always() && steps.packages.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tar -C out -czf web.tar.gz web
+          tar -C out -czf deps.tar.gz deps host
+          cp /tmp/*-test.txt . 2>/dev/null || true
+          gh release view ci-latest > /dev/null 2>&1 ||
+            gh release create ci-latest --prerelease --title "Latest CI build" \
+              --notes "Built by the Build and test workflow. web.tar.gz: the website (out/web). deps.tar.gz: the staging sysroot and build-machine tools (out/deps, out/host)."
+          gh release upload ci-latest web.tar.gz deps.tar.gz *-test.txt --clobber

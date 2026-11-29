@@ -19,6 +19,7 @@ WL_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export LW_WORKSPACE="${LW_WORKSPACE:-$HOME/lw}"
 export LW_ROOT="${LW_ROOT:-$HOME/src/linux-wasm}"
 export LW_VARIANT=wasm32_nommu
+LW_REV=3103d5c
 JOBS="${JOBS:-$(nproc)}"
 OUT="$WL_HOME/out"
 SRC="$LW_WORKSPACE/src"
@@ -76,6 +77,8 @@ apply_local_patches() {
 do_fetch() {
 	mkdir -p "$(dirname "$LW_ROOT")" "$SRC"
 	[ -d "$LW_ROOT/.git" ] || git clone -q https://github.com/joelseverin/linux-wasm.git "$LW_ROOT"
+	# The linux-wasm commit this repo is built and tested against.
+	git -C "$LW_ROOT" checkout -q "$LW_REV"
 	log "fetching LLVM (big)"
 	clone "$SRC/llvm" wasm-18.1.2 https://github.com/joelseverin/llvm.git
 	log "fetching kernel (big)"
