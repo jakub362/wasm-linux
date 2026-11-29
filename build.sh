@@ -72,6 +72,7 @@ apply_local_patches() {
 	for p in "$WL_HOME"/patches/busybox/*.patch; do apply_patch_once "$SRC/busybox" "$p"; done
 	for p in "$WL_HOME"/patches/llvm/*.patch; do apply_patch_once "$SRC/llvm" "$p"; done
 	for p in "$WL_HOME"/patches/musl/*.patch; do apply_patch_once "$SRC/musl" "$p"; done
+	for p in "$WL_HOME"/patches/linux-wasm/*.patch; do apply_patch_once "$LW_ROOT" "$p"; done
 }
 
 do_fetch() {

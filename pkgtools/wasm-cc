@@ -60,7 +60,7 @@ set -- --target=wasm-linux-musl "-march=${LW_ARCH:-wasm32}" --sysroot="$WL_SYSRO
 
 if [ "$link" = 1 ]; then
 	# -lc also makes the wrapper add the Wasm Linux linker flags
-	# (shared memory, imported table, export all...).
+	# (shared memory, imported table...).
 	# --undefined pulls rt/start_init.c out of the archive (constructors run from
 	# libc's startup; nothing references it before libc does).
 	[ -n "${WL_RT_LIB:-}" ] && set -- "$@" -Wl,--undefined=__wl_ctors_in_libc "$WL_RT_LIB"
@@ -70,6 +70,17 @@ if [ "$link" = 1 ]; then
 	# to its own definition (variables from static libraries, e.g. libwayland's
 	# wl_*_interface, crashed the loader otherwise).
 	set -- "$@" -Wl,-shared -Wl,-Bsymbolic -lc
+	# Keep only what the program uses (--gc-sections) and export only what the
+	# runtime calls, instead of every function (a Qt program is several times
+	# smaller). WL_LINK_GC=0 goes back to keeping and exporting everything.
+	if [ "${WL_LINK_GC:-1}" = 1 ]; then
+		export WASM_LINUX_LINK_GC=1
+		set -- "$@" -Wl,--no-export-dynamic
+		for e in _start __wasm_call_ctors __wasm_apply_data_relocs __set_tls_base \
+			__libc_clone_callback __libc_handle_signal __wl_ctors_in_libc; do
+			set -- "$@" -Wl,--export-if-defined="$e"
+		done
+	fi
 fi
 
 [ "$link" = 1 ] || exec "$LW_ROOT/tools/fake-llvm/clang" "$@"

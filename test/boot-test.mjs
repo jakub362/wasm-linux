@@ -36,8 +36,12 @@ const browser = await puppeteer.launch({
 let failed = 0;
 try {
   const page = await browser.newPage();
+  let navigated = 0;
   page.on("console", (m) => { if (m.type() === "error") console.log("[page error]", m.text()); });
   page.on("pageerror", (e) => console.log("[page exception]", e.message));
+  // A renderer crash (e.g. out of memory) shows up as "Execution context was destroyed" otherwise.
+  page.on("error", (e) => console.log("[page crashed]", e.message));
+  page.on("framenavigated", (f) => { if (f === page.mainFrame() && navigated++) console.log("[page navigated]", f.url()); });
   await page.goto(url, { waitUntil: "load" });
 
   const out = () => page.evaluate(() => window.wlTest.out);

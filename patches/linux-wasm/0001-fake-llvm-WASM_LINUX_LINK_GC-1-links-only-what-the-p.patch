@@ -1,0 +1,41 @@
+From cd4e03e669070b21769244f2a664ba6f76d2beca Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Sun, 29 Nov 2026 10:49:14 +0100
+Subject: [PATCH] fake-llvm: WASM_LINUX_LINK_GC=1 links only what the program
+ uses
+
+Instead of -no-gc-sections and --export-all, which keep and export every
+function. The caller exports what the runtime needs. A Qt program's
+package shrinks by about a third.
+---
+ tools/fake-llvm/llvm-wrapper.py | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/tools/fake-llvm/llvm-wrapper.py b/tools/fake-llvm/llvm-wrapper.py
+index 0947edd..7e5b6cd 100755
+--- a/tools/fake-llvm/llvm-wrapper.py
++++ b/tools/fake-llvm/llvm-wrapper.py
+@@ -52,11 +52,18 @@ def rewrite_triple(original_args):
+ 
+ 
+ def get_linker_flags(max_memory, shared):
+-    return [
++    # Wasm Linux: WASM_LINUX_LINK_GC=1 links only what the program uses (the
++    # caller exports what the runtime calls) instead of keeping and exporting
++    # every function, which makes a Qt program several times bigger.
++    gc = os.environ.get("WASM_LINUX_LINK_GC") == "1"
++    return ([
++        "--gc-sections",
++    ] if gc else [
+         "-no-gc-sections",  # No idea why this was written with only one -dash.
++        "--export-all",
++    ]) + [
+         "--no-merge-data-segments",
+         "--no-entry",
+-        "--export-all",
+         "--import-memory",
+         "--shared-memory",
+         f"--max-memory={max_memory}",
+-- 
+2.43.0
+
