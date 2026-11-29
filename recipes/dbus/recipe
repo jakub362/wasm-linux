@@ -1,0 +1,29 @@
+# D-Bus: libdbus (for Qt's D-Bus module) and the message bus daemon, which KDE
+# software talks to. Start a session bus with:
+#   dbus-daemon --session --nofork --address=unix:path=$XDG_RUNTIME_DIR/bus &
+name=dbus
+version=1.16.4
+kind=lib
+desc="D-Bus message bus (dbus-daemon, dbus-send, dbus-monitor)"
+makedepends="expat"
+source="https://dbus.freedesktop.org/releases/dbus/dbus-1.16.4.tar.xz|d08b05526c2cb7966a5fb79210d6112b1aca3d135f315c1b302e14b4b0297dac"
+
+build() {
+	wl_meson -Dmessage_bus=true -Dtools=true -Dsystemd=disabled -Dselinux=disabled \
+		-Dapparmor=disabled -Dlibaudit=disabled -Dlaunchd=disabled -Dkqueue=disabled \
+		-Depoll=enabled -Dinotify=enabled -Dmodular_tests=disabled -Dinstalled_tests=false \
+		-Ddoxygen_docs=disabled -Dducktype_docs=disabled -Dxml_docs=disabled -Dqt_help=disabled \
+		-Dvalgrind=disabled -Dtraditional_activation=false -Duser_session=false -Dasserts=false \
+		-Dverbose_mode=false -Druntime_dir=/run -Dsession_socket_dir=/tmp \
+		-Dsystem_socket=/run/dbus/system_bus_socket
+}
+
+package() {
+	wl_meson_install || return 1
+	local t
+	for t in dbus-daemon dbus-send dbus-monitor dbus-uuidgen; do
+		install -Dm755 "$WL_DEPS/usr/bin/$t" "$pkgdir/usr/bin/$t" || return 1
+	done
+	mkdir -p "$pkgdir/usr/share"
+	cp -a "$WL_DEPS/usr/share/dbus-1" "$pkgdir/usr/share/"
+}

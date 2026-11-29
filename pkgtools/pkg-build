@@ -159,7 +159,7 @@ wl_meson() {
 		meson setup _build --cross-file "$WL_MESON_CROSS" --prefix=/usr --libdir=lib \
 		--buildtype=release -Ddefault_library=static -Db_staticpic=true \
 		-Dbuild.pkg_config_path="$WL_HOST/lib/pkgconfig:$WL_HOST/share/pkgconfig" \
-		--wrap-mode=nodownload "$@"
+		--wrap-mode=nodownload "$@" || return 1
 	env -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR ninja -C _build -j"$WL_JOBS"
 }
 
@@ -226,6 +226,11 @@ fetch_source() {
 	esac
 }
 
+# A library is rebuilt by "all" when its recipe directory changes.
+recipe_hash() {
+	(cd "$1" && find . -type f | LC_ALL=C sort | xargs cat | sha256sum | cut -c1-16)
+}
+
 build_pkg() {
 	local recipe_dir
 	recipe_dir="$(cd "$1" && pwd)"
@@ -258,7 +263,7 @@ build_pkg() {
 			|| { tail -n 40 "$WORK/$name/build.log"; die "$name: package() failed"; }
 
 		if [ "$kind" = lib ]; then
-			echo "$version" > "$WL_DEPS/.built/$name"
+			echo "$version $(recipe_hash "$recipe_dir")" > "$WL_DEPS/.built/$name"
 			if [ -z "$(find "$pkgdir" -mindepth 1 -print -quit)" ]; then
 				log "done: $name $version (library, in $WL_DEPS)"
 				exit 0
@@ -319,7 +324,7 @@ case "$cmd" in
 			# WL_REBUILD_LIBS=1 rebuilds them too.
 			n=$(sed -n 's/^name=//p' "$r/recipe"); v=$(sed -n 's/^version=//p' "$r/recipe")
 			if [ "${WL_REBUILD_LIBS:-0}" != 1 ] && grep -q '^kind=lib' "$r/recipe" &&
-			   [ "$(cat "$WL_DEPS/.built/$n" 2>/dev/null)" = "$v" ]; then
+			   [ "$(cat "$WL_DEPS/.built/$n" 2>/dev/null)" = "$v $(recipe_hash "$r")" ]; then
 				log "$n $v: built already"
 				continue
 			fi
