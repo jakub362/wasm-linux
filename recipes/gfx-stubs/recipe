@@ -17,11 +17,29 @@ build() {
 	ar x "$vk" && tar -xf data.tar.xz ./usr/include || return 1
 
 	mkdir -p "$inc" "$lib" "$pc"
-	cp -r include/EGL include/KHR usr/include/vulkan "$inc/" && cp src/gbm/main/gbm.h "$inc/" || return 1
-	[ -d usr/include/vk_video ] && cp -r usr/include/vk_video "$inc/"
+	cp -rp include/EGL include/KHR usr/include/vulkan "$inc/" && cp -p src/gbm/main/gbm.h "$inc/" || return 1
+	[ -d usr/include/vk_video ] && cp -rp usr/include/vk_video "$inc/"
 
-	{ echo "#include <EGL/egl.h>"; python3 "$recipedir/gen-stubs.py" egl include/EGL/egl.h -Iinclude -DEGL_NO_X11; } > egl.c || return 1
-	{ echo "#include <gbm.h>"; python3 "$recipedir/gen-stubs.py" gbm_ src/gbm/main/gbm.h; } > gbm.c || return 1
+	# EGL: the core and extension functions, plus wl_gl_symbol(name), which
+	# libepoxy uses instead of dlsym() (no dlopen() here), and eglGetProcAddress.
+	rm -f egl.names
+	{ printf '#define EGL_EGLEXT_PROTOTYPES\n#include <EGL/egl.h>\n#include <EGL/eglext.h>\n#include <string.h>\n'
+	  GEN_STUBS_NAMES=egl.names python3 "$recipedir/gen-stubs.py" egl include/EGL/egl.h -Iinclude -DEGL_NO_X11 |
+		grep -v -E ' (eglGetProcAddress|eglQueryString)\('
+	  GEN_STUBS_NAMES=egl.names python3 "$recipedir/gen-stubs.py" egl include/EGL/eglext.h -Iinclude \
+		-DEGL_NO_X11 -DEGL_EGLEXT_PROTOTYPES
+	  echo 'typedef void (*wl_fn)(void);'
+	  echo 'static const struct { const char *name; wl_fn fn; } wl_gl_symbols[] = {'
+	  sort -u egl.names | sed 's/.*/\t{ "&", (wl_fn)\&& },/'
+	  echo '};'
+	  cat "$recipedir/egl-lookup.c"; } > egl.c || return 1
+	# gbm: a device that only knows its DRM fd. KWin needs one per DRM device even
+	# when it composites in software; its software buffers are DRM dumb buffers
+	# made through that fd. Every buffer object call still fails.
+	{ echo "#include <gbm.h>"; echo "#include <stdlib.h>"
+	  python3 "$recipedir/gen-stubs.py" gbm_ src/gbm/main/gbm.h |
+		grep -v -E ' (gbm_create_device|gbm_device_get_fd|gbm_device_destroy|gbm_device_get_backend_name)\('
+	  cat "$recipedir/gbm-device.c"; } > gbm.c || return 1
 	{ echo "#include <vulkan/vulkan_core.h>"; python3 "$recipedir/gen-stubs.py" vk usr/include/vulkan/vulkan_core.h -Iusr/include; } > vulkan.c || return 1
 	for s in egl:EGL gbm:gbm vulkan:vulkan; do
 		$CC $CFLAGS -c "${s%%:*}.c" -o "${s%%:*}.o" -I"$inc" || return 1

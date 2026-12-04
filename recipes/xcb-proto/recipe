@@ -1,0 +1,17 @@
+# XCB protocol descriptions and the Python code generator libxcb builds with.
+# Installed with its final path under $WL_DEPS, so libxcb's build finds both
+# through pkg-config (the generator runs on the build machine).
+name=xcb-proto
+version=1.17.0
+kind=lib
+desc="XCB protocol descriptions (build time)"
+source="https://xorg.freedesktop.org/archive/individual/proto/xcb-proto-1.17.0.tar.xz|2c1bacd2110f4799f74de6ebb714b94cf6f80fb112316b1219480fd22562148c"
+
+build() {
+	env -u CC -u CXX -u CFLAGS -u CXXFLAGS -u LDFLAGS -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
+		./configure --prefix="$WL_DEPS/usr" PYTHON=python3
+}
+
+package() {
+	make install
+}

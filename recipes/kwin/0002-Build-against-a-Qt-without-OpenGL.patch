@@ -245,11 +245,12 @@ diff -ruN b/src/opengl/egldisplay.cpp c/src/opengl/egldisplay.cpp
  static void epoxyFailureWorkaround()
 diff -ruN b/src/opengl/eglutils_p.h c/src/opengl/eglutils_p.h
 --- b/src/opengl/eglutils_p.h	2026-11-03 12:51:57.000000000 +0100
-+++ c/src/opengl/eglutils_p.h	2026-12-04 12:00:32.265057718 +0100
-@@ -8,7 +8,9 @@
++++ c/src/opengl/eglutils_p.h	2026-12-04 12:26:01.037021906 +0100
+@@ -8,7 +8,10 @@
  */
  #pragma once
  
++#include <QtGui/qtguiglobal.h>
 +#if QT_CONFIG(opengl)
  #include <QOpenGLContext>
 +#endif

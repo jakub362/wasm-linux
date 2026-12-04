@@ -1,0 +1,15 @@
+name=libxau
+version=1.0.12
+kind=lib
+desc="X11 authorisation library (for libxcb)"
+makedepends="xorgproto"
+source="https://xorg.freedesktop.org/archive/individual/lib/libXau-1.0.12.tar.xz|74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb"
+
+build() {
+	wl_configure
+	make -j"$WL_JOBS"
+}
+
+package() {
+	make install DESTDIR="$WL_DEPS"
+}

@@ -1,0 +1,44 @@
+Look up EGL/GL functions without dlopen() on Wasm Linux
+
+Wasm Linux programs are single modules with no dlopen(). The EGL and GL
+libraries are linked in, and provide wl_gl_symbol(name) to find their
+functions; libepoxy uses it instead of dlopen()/dlsym().
+
+diff -ruN a/src/dispatch_common.c b/src/dispatch_common.c
+--- a/src/dispatch_common.c	2022-02-17 13:56:12.000000000 +0100
++++ b/src/dispatch_common.c	2026-12-04 13:07:39.344139310 +0100
+@@ -289,11 +289,22 @@
+     library_initialized = true;
+ }
+ 
++#ifdef __wasm__
++/* Wasm Linux has no dlopen(): the EGL/GL libraries are linked into the
++ * program, and they look up their own functions by name. */
++void *wl_gl_symbol(const char *name);
++#endif
++
+ static bool
+ get_dlopen_handle(void **handle, const char *lib_name, bool exit_on_fail, bool load)
+ {
+     if (*handle)
+         return true;
++#ifdef __wasm__
++    (void)lib_name; (void)exit_on_fail; (void)load;
++    *handle = (void *)&wl_gl_symbol;
++    return true;
++#endif
+ 
+     if (!library_initialized) {
+         fputs("Attempting to dlopen() while in the dynamic linker.\n", stderr);
+@@ -333,6 +344,11 @@
+ 
+ #ifdef _WIN32
+     result = GetProcAddress(*handle, name);
++#elif defined(__wasm__)
++    (void)handle;
++    result = wl_gl_symbol(name);
++    if (!result)
++        error = "not in the linked EGL/GL libraries";
+ #else
+     result = dlsym(*handle, name);
+     if (!result)

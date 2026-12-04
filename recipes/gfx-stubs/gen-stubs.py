@@ -50,4 +50,9 @@ for stmt in text.split(";"):
         body = "{ return 0; }"
     out.append("%s %s(%s) %s" % (rtype, name, args or "void", body))
 print("\n".join(out))
+# GEN_STUBS_NAMES=file appends the function names (for a lookup table).
+names_file = __import__("os").environ.get("GEN_STUBS_NAMES")
+if names_file:
+    with open(names_file, "a") as f:
+        f.write("".join(n + "\n" for n in sorted(seen)))
 print("%s: %d functions" % (header.split("/")[-1], len(seen)), file=sys.stderr)

@@ -1,0 +1,15 @@
+# X11 protocol headers. Only needed for the XCB headers that KWin 6.7 includes
+# even when it is built without X11 support.
+name=xorgproto
+version=2024.1
+kind=lib
+desc="X11 protocol headers (build time)"
+source="https://xorg.freedesktop.org/archive/individual/proto/xorgproto-2024.1.tar.xz|372225fd40815b8423547f5d890c5debc72e88b91088fbfb13158c20495ccb59"
+
+build() {
+	wl_meson -Dlegacy=false
+}
+
+package() {
+	wl_meson_install
+}

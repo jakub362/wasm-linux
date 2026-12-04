@@ -1,13 +1,15 @@
-# OpenGL function loader. KWin is built against it; with no GPU here it never
-# loads a GL library (KWin composites with QPainter).
+# OpenGL function loader. KWin is built against it and asks it for EGL at
+# startup; here it finds the gfx-stubs functions (no dlopen), which report
+# that there is no GPU, so KWin composites with QPainter.
 name=libepoxy
 version=1.5.10
 kind=lib
-desc="OpenGL function pointer management (built for KWin, unused at runtime)"
+desc="OpenGL function pointer management (EGL lookups go to gfx-stubs)"
 makedepends="gfx-stubs"
 source="https://deb.debian.org/debian/pool/main/libe/libepoxy/libepoxy_1.5.10.orig.tar.gz|a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15"
 
 build() {
+	patch -p1 < "$recipedir/0001-Look-up-functions-without-dlopen-on-Wasm-Linux.patch" || return 1
 	wl_meson -Dglx=no -Dx11=false -Degl=yes -Dtests=false -Ddocs=false
 }
 

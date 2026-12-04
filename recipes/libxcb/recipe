@@ -1,0 +1,17 @@
+# The X C binding. KWin 6.7 includes <xcb/xcb.h> in some core headers even
+# when it is built without X11 support; nothing here talks X11.
+name=libxcb
+version=1.17.0
+kind=lib
+desc="X protocol C binding (headers for KWin)"
+makedepends="xorgproto libxau xcb-proto"
+source="https://xorg.freedesktop.org/archive/individual/lib/libxcb-1.17.0.tar.xz|599ebf9996710fea71622e6e184f3a8ad5b43d0e5fa8c4e407123c88a59a6d55"
+
+build() {
+	wl_configure --disable-devel-docs --without-doxygen --without-launchd PYTHON=python3
+	make -j"$WL_JOBS"
+}
+
+package() {
+	make install DESTDIR="$WL_DEPS"
+}

@@ -24,7 +24,7 @@ fi
 # No GPU: KWin composites with QPainter into DRM dumb buffers. No logind: it
 # opens /dev/dri/card0 and /dev/input/* itself. Qt Quick draws in software.
 export KWIN_COMPOSE=Q QT_QUICK_BACKEND=software XDG_SESSION_TYPE=wayland
-kwin_wayland --drm --socket wayland-0 --no-lockscreen --no-global-shortcuts 2>/tmp/kwin.log &
+kwin_wayland --drm --socket wayland-0 --no-global-shortcuts 2>/tmp/kwin.log &
 if ! wait_for "$XDG_RUNTIME_DIR/wayland-0"; then
 	echo "startkwin: KWin didn't start, see /tmp/kwin.log" >&2
 	exit 1

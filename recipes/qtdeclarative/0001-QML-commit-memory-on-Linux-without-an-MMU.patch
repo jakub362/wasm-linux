@@ -1,0 +1,30 @@
+QML: commit memory on Linux without an MMU
+
+The JavaScript engine reserves address space and commits it with
+mprotect(). Linux without an MMU (Wasm Linux) has no mprotect() (ENOSYS),
+and memory is always accessible there, so the engine crashed on its first
+allocation (KWin's scripting). Treat ENOSYS as nothing to do.
+
+diff -ruN a/src/3rdparty/masm/wtf/OSAllocatorPosix.cpp b/src/3rdparty/masm/wtf/OSAllocatorPosix.cpp
+--- a/src/3rdparty/masm/wtf/OSAllocatorPosix.cpp	2026-12-04 13:57:50.666427311 +0100
++++ b/src/3rdparty/masm/wtf/OSAllocatorPosix.cpp	2026-12-04 13:57:50.685533795 +0100
+@@ -224,7 +224,9 @@
+         protection |= PROT_WRITE;
+     if (executable)
+         protection |= PROT_EXEC;
+-    if (mprotect(address, bytes, protection))
++    // Linux without an MMU (e.g. Wasm Linux) has no mprotect(): memory is
++    // always accessible there, so there is nothing to commit.
++    if (mprotect(address, bytes, protection) && errno != ENOSYS)
+         CRASH();
+ 
+     while (madvise(address, bytes, MADV_WILLNEED)) {
+@@ -257,7 +259,7 @@
+             break;
+         }
+     }
+-    if (mprotect(address, bytes, PROT_NONE))
++    if (mprotect(address, bytes, PROT_NONE) && errno != ENOSYS)
+         CRASH();
+ #elif HAVE(MADV_FREE_REUSE)
+     while (madvise(address, bytes, MADV_FREE_REUSABLE) == -1 && errno == EAGAIN) { }
