@@ -36,7 +36,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q cmake ninja-build pkg-config patch python3 python3-pip build-essential \
+          sudo apt-get install -y -q cmake ninja-build pkg-config patch python3 python3-pip build-essential gettext \
             flex bison bc rsync cpio gzip unzip curl libexpat1-dev xkb-data hwdata
           pip install --user --break-system-packages "meson>=1.4" "cmake==3.31.6"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"

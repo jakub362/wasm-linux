@@ -11,7 +11,7 @@ source="https://download.kde.org/stable/frameworks/6.32/kconfig-6.32.0.tar.xz|5e
 
 build() {
 	rm -rf po poqm
-	wl_host_cmake "$WL_HOST/kf6" -DECM_DIR="$WL_DEPS/usr/share/ECM/cmake" \
+	wl_host_cmake "$WL_HOST/kf6" -DECM_DIR="$WL_DEPS/usr/share/ECM/cmake" -DKDE_INSTALL_LIBDIR=lib \
 		-DBUILD_TESTING=OFF -DBUILD_QCH=OFF -DKCONFIG_USE_GUI=OFF -DKCONFIG_USE_QML=OFF -DUSE_DBUS=OFF || return 1
 	local d="$WL_HOST/kf6/lib/cmake/KF6Package"
 	mkdir -p "$d" && cat > "$d/KF6PackageToolsTargets.cmake" <<'CM'

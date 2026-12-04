@@ -7,5 +7,7 @@ makedepends="extra-cmake-modules kf6-host-tools qtbase karchive ki18n kcoreaddon
 source="https://download.kde.org/stable/frameworks/6.32/kpackage-6.32.0.tar.xz|f3959f4a5956a29ce9bd083410d7df63d4f93a1a4e451cb87c2ccf834995e3ca"
 
 build() {
+	# Its static build installs a target that no longer exists.
+	sed -i '/kpackage_common_STATIC/d' src/kpackage/CMakeLists.txt
 	wl_kde
 }

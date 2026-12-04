@@ -7,5 +7,9 @@ makedepends="extra-cmake-modules kf6-host-tools qtbase ki18n"
 source="https://download.kde.org/stable/plasma/6.8.3/kdecoration-6.8.3.tar.xz|77435cc9dda43ff14e6b99cfb08498ace7730f995fc4ab4c21d6be2d1a6c73a1"
 
 build() {
+	# Qt Test is only for its unit tests (Qt is built without it here).
+	python3 -c "import sys; p='CMakeLists.txt'; s=open(p).read(); s=s.replace('    Gui\n    Test\n', '    Gui\n', 1); open(p,'w').write(s)"
+	# Static libraries: Wasm Linux programs are single modules.
+	sed -i 's/^add_library(\(kdecorations3[a-z]*\) SHARED /add_library(\1 /' src/CMakeLists.txt src/private/CMakeLists.txt
 	wl_kde
 }
