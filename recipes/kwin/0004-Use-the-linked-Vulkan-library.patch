@@ -1,0 +1,31 @@
+Use the linked Vulkan library instead of loading it
+
+vk::raii::Context's default constructor dlopen()s libvulkan.so.1 and looks
+up vkGetInstanceProcAddr with dlsym(). Wasm Linux has no dlopen(): the
+Vulkan library (here one that reports no devices) is linked into the
+program, so the context gets its vkGetInstanceProcAddr directly.
+
+diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
+--- a/src/CMakeLists.txt	2026-12-04 15:46:27.087372207 +0100
++++ b/src/CMakeLists.txt	2026-12-04 16:21:49.179845763 +0100
+@@ -40,6 +40,8 @@
+     -DVULKAN_HPP_NO_SPACESHIP_OPERATOR=1
+     -DVULKAN_HPP_TYPESAFE_CONVERSION=1
+     -DVULKAN_HPP_HANDLES_MOVE_EXCHANGE=1
++    # No dlopen(): the Vulkan library is linked in, not loaded at runtime.
++    -DVULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL=0
+ )
+ 
+ target_sources(kwin PRIVATE
+diff -ruN a/src/core/renderdevice.h b/src/core/renderdevice.h
+--- a/src/core/renderdevice.h	2026-12-01 08:43:07.000000000 +0100
++++ b/src/core/renderdevice.h	2026-12-04 16:21:49.180033325 +0100
+@@ -115,7 +115,7 @@
+     const std::unique_ptr<DrmDevice> m_device;
+     const std::unique_ptr<UDmabufAllocator> m_udmabufAllocator;
+     const std::unique_ptr<EglDisplay> m_display;
+-    const vk::raii::Context m_vulkanContext;
++    const vk::raii::Context m_vulkanContext{vkGetInstanceProcAddr};
+     const vk::raii::Instance m_vulkanInstance;
+     std::unique_ptr<VulkanDevice> m_vulkanDevice;
+     FormatModifierMap m_allImportableFormats;

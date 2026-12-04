@@ -1,0 +1,14 @@
+# KDE job progress widgets. Static; built with wl_kde (pkg-build).
+name=kjobwidgets
+version=6.32.0
+kind=lib
+desc="KDE job progress widgets"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kcoreaddons kwidgetsaddons knotifications"
+source="https://download.kde.org/stable/frameworks/6.32/kjobwidgets-6.32.0.tar.xz|98eaee2846181b82b357067db00ac65e3bcf02c11322bb636aa6021a6eb65dd2"
+
+build() {
+	# Static: users link KJobWidgets' private dependencies too, so its CMake
+	# package has to find them.
+	sed -i 's/^find_dependency(KF6CoreAddons "@KF_DEP_VERSION@")$/&\nfind_dependency(KF6WidgetsAddons "@KF_DEP_VERSION@")\nfind_dependency(KF6Notifications "@KF_DEP_VERSION@")\nfind_dependency(Qt6DBus @REQUIRED_QT_VERSION@)/' KF6JobWidgetsConfig.cmake.in || return 1
+	wl_kde -DWITH_X11=OFF
+}

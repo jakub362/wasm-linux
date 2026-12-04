@@ -1,0 +1,11 @@
+# KDE bookmarks. Static; built with wl_kde (pkg-build).
+name=kbookmarks
+version=6.32.0
+kind=lib
+desc="KDE bookmarks"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kconfig kcoreaddons kwidgetsaddons"
+source="https://download.kde.org/stable/frameworks/6.32/kbookmarks-6.32.0.tar.xz|a796db0d6f91bd8795ef3319f85f75074d76be315119335c339cf37c1552a472"
+
+build() {
+	wl_kde
+}

@@ -1,0 +1,15 @@
+# KDE icon themes. Static; built with wl_kde (pkg-build).
+# Breeze icons are a data package, not linked in (USE_BreezeIcons=OFF).
+name=kiconthemes
+version=6.32.0
+kind=lib
+desc="KDE icon themes"
+makedepends="extra-cmake-modules kf6-host-tools qtbase karchive ki18n kwidgetsaddons kcolorscheme qtsvg qtdeclarative"
+source="https://download.kde.org/stable/frameworks/6.32/kiconthemes-6.32.0.tar.xz|1bd4fe3246af5527c136afc650703e5231b8b2de32ca1eac48fa310adece8db8"
+
+build() {
+	# The Qt icon engine plugin is a loadable module: leave it (and the
+	# kiconfinder tool) out, as on iOS. KDE code uses KIconLoader directly.
+	sed -i 's/^if(NOT IOS)$/if(FALSE)/' src/CMakeLists.txt || return 1
+	wl_kde -DUSE_BreezeIcons=OFF
+}

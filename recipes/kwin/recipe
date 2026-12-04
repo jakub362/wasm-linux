@@ -1,15 +1,14 @@
 # KWin, KDE Plasma's Wayland compositor, on its own (no Plasma shell). It
-# composites with QPainter on the kernel's DRM device (no GPU here) and takes
-# input through libinput. startkwin starts it on the Screen tab.
-# 6.7 is the last KWin with QPainter compositing: 6.8 needs OpenGL ES (a GPU,
-# or a software OpenGL that Wasm Linux doesn't have yet).
+# composites with OpenGL ES (Mesa's softpipe, in software: there's no GPU) on
+# the kernel's DRM device and takes input through libinput. startkwin starts
+# it on the Screen tab.
 name=kwin
-version=6.7.6
+version=6.8.4
 mode=native
-desc="KWin, KDE's Wayland compositor (no Plasma, software rendering); run: startkwin qt-demo"
+desc="KWin, KDE's Wayland compositor (no Plasma, Mesa software OpenGL); run: startkwin qt-demo"
 depends="xkb-data,libinput,fonts-dejavu,dbus"
-makedepends="qtbase qtsvg qtdeclarative libxcb extra-cmake-modules kf6-host-tools plasma-wayland-protocols wayland wayland-protocols libinput libdrm libdisplay-info libxcvt lcms2 libepoxy gfx-stubs hwdata xkbcommon kcoreaddons kconfig ki18n kguiaddons kcolorscheme kwindowsystem kcrash kdbusaddons kglobalaccel kpackage kservice kwidgetsaddons kidletime kdecoration"
-source="https://download.kde.org/stable/plasma/6.7.6/kwin-6.7.6.tar.xz|60c5958f0cc1015e79c03ced3bdacd348d33861df5dd992f7b3aa19f74a89f7e"
+makedepends="qtbase qtsvg qtdeclarative libxcb extra-cmake-modules kf6-host-tools plasma-wayland-protocols wayland wayland-protocols libinput libdrm libdisplay-info libxcvt lcms2 libepoxy mesa gfx-stubs hwdata xkbcommon kcoreaddons kconfig ki18n kguiaddons kcolorscheme kwindowsystem kcrash kdbusaddons kglobalaccel kpackage kservice kwidgetsaddons kidletime kdecoration"
+source="https://download.kde.org/stable/plasma/6.8.4/kwin-6.8.4.tar.xz|f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b"
 
 build() {
 	for p in "$recipedir"/0*.patch; do patch -p1 < "$p" || return 1; done

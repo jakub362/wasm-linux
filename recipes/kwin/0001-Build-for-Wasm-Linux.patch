@@ -8,15 +8,18 @@ Build KWin for Wasm Linux
 - libkwin is a static library (Wasm Linux programs are single modules) and
   isn't installed. KF6Archive and Qt Xml are found explicitly: the static
   KPackage and KService link them but their packages don't find them.
+- libcap is optional (it only lets kwin_wayland raise its priority).
 - KWIN_BUILD_ALL_PLUGINS=OFF builds only the plugins kwin_wayland links;
   KWIN_BUILD_HELPERS=OFF leaves out the helper programs.
 - With a static Qt, the QML modules KWin imports are linked into kwin_wayland
   (qt_import_qml_plugins, so kwin_wayland's links use the keyword form).
+- main() initializes libkwin's resources (the OpenGL shaders): from a static
+  library they're only linked in when something refers to them.
 
-diff -ruN a/CMakeLists.txt b/CMakeLists.txt
---- a/CMakeLists.txt	2026-11-03 12:51:57.000000000 +0100
-+++ b/CMakeLists.txt	2026-12-04 11:59:56.609719479 +0100
-@@ -57,10 +57,9 @@
+diff -ruN a/CMakeLists.txt s1/CMakeLists.txt
+--- a/CMakeLists.txt	2026-12-01 08:43:07.000000000 +0100
++++ s1/CMakeLists.txt	2026-12-04 15:46:27.087174292 +0100
+@@ -62,10 +62,9 @@
  find_package(Qt6 ${QT_MIN_VERSION} CONFIG REQUIRED COMPONENTS
      Concurrent
      Core
@@ -28,7 +31,7 @@ diff -ruN a/CMakeLists.txt b/CMakeLists.txt
      WaylandClient
      Widgets
      Svg
-@@ -90,7 +89,7 @@
+@@ -91,7 +90,7 @@
  
  # required frameworks by Core
  find_package(KF6 ${KF6_MIN_VERSION} REQUIRED COMPONENTS
@@ -37,7 +40,7 @@ diff -ruN a/CMakeLists.txt b/CMakeLists.txt
      ColorScheme
      Config
      CoreAddons
-@@ -102,7 +101,6 @@
+@@ -103,7 +102,6 @@
      IdleTime
      Package
      Service
@@ -45,7 +48,7 @@ diff -ruN a/CMakeLists.txt b/CMakeLists.txt
      WidgetsAddons
      WindowSystem
  )
-@@ -126,7 +124,7 @@
+@@ -131,7 +129,7 @@
  find_package(KNightTime ${PROJECT_DEP_VERSION} CONFIG)
  set_package_properties(KNightTime PROPERTIES
      PURPOSE "Needed for Night Light"
@@ -54,7 +57,7 @@ diff -ruN a/CMakeLists.txt b/CMakeLists.txt
  )
  
  find_package(Threads)
-@@ -138,7 +136,7 @@
+@@ -143,14 +141,14 @@
  find_package(KWayland ${PROJECT_DEP_VERSION} CONFIG)
  set_package_properties(KWayland PROPERTIES
      PURPOSE "Required to build wayland platform plugin and tests"
@@ -62,8 +65,16 @@ diff -ruN a/CMakeLists.txt b/CMakeLists.txt
 +    TYPE OPTIONAL
  )
  
- # optional frameworks
-@@ -235,7 +233,7 @@
+ if(CMAKE_SYSTEM_NAME MATCHES "Linux")
+     find_package(Libcap)
+     set_package_properties(Libcap PROPERTIES
+         PURPOSE "Needed for setting CAP_SYS_NICE on kwin_wayland."
+-        TYPE REQUIRED
++        TYPE OPTIONAL
+     )
+ endif()
+ 
+@@ -245,7 +243,7 @@
      set(HAVE_XKBCOMMON_NO_SECURE_GETENV 0)
  endif()
  
@@ -72,7 +83,7 @@ diff -ruN a/CMakeLists.txt b/CMakeLists.txt
  
  if (KWIN_BUILD_X11)
      pkg_check_modules(XKBX11 IMPORTED_TARGET xkbcommon-x11 REQUIRED)
-@@ -536,7 +534,9 @@
+@@ -546,7 +544,9 @@
      COMPONENT Devel
  )
  
@@ -83,9 +94,9 @@ diff -ruN a/CMakeLists.txt b/CMakeLists.txt
  
  ecm_install_configured_files(INPUT plasma-kwin_wayland.service.in @ONLY
              DESTINATION ${KDE_INSTALL_SYSTEMDUSERUNITDIR})
-diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
---- a/src/CMakeLists.txt	2026-11-03 12:51:57.000000000 +0100
-+++ b/src/CMakeLists.txt	2026-12-04 12:00:06.589691537 +0100
+diff -ruN a/src/CMakeLists.txt s1/src/CMakeLists.txt
+--- a/src/CMakeLists.txt	2026-12-01 08:43:07.000000000 +0100
++++ s1/src/CMakeLists.txt	2026-12-04 15:46:27.087372207 +0100
 @@ -10,14 +10,19 @@
  
  target_link_libraries(KWinEffectsInterface Qt::DBus)
@@ -108,7 +119,7 @@ diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
  target_include_directories(kwin INTERFACE "$<INSTALL_INTERFACE:${KDE_INSTALL_INCLUDEDIR}/kwin>")
  set_target_properties(kwin PROPERTIES
     VERSION ${PROJECT_VERSION}
-@@ -398,7 +403,10 @@
+@@ -410,7 +415,10 @@
  
  generate_export_header(kwin EXPORT_FILE_NAME kwin_export.h)
  
@@ -120,7 +131,7 @@ diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
  
  ecm_qt_declare_logging_category(kwin
      HEADER outputconfiglogging.h
-@@ -407,6 +415,11 @@
+@@ -419,6 +427,11 @@
  )
  
  add_executable(kwin_wayland main_wayland.cpp)
@@ -132,7 +143,7 @@ diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
  
  if(TARGET PkgConfig::libsystemd)
      ecm_qt_declare_logging_category(kwin_wayland
-@@ -417,16 +430,16 @@
+@@ -429,16 +442,16 @@
      )
  
      target_sources(kwin_wayland PRIVATE watchdog.cpp)
@@ -152,7 +163,7 @@ diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
  endif()
  target_compile_definitions(kwin_wayland PRIVATE
      -DTRANSLATION_DOMAIN=\"kwin\"
-@@ -435,14 +448,19 @@
+@@ -447,11 +460,16 @@
  
  install(TARGETS kwin_wayland ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
  
@@ -168,13 +179,9 @@ diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
 +    qt_import_qml_plugins(kwin_wayland PATH_TO_SCAN ${CMAKE_CURRENT_SOURCE_DIR})
 +endif()
  
- if (TARGET KF6GlobalAccelKWinPlugin)
--    target_link_libraries(kwin_wayland KF6GlobalAccelKWinPlugin)
-+    target_link_libraries(kwin_wayland PRIVATE KF6GlobalAccelKWinPlugin)
- endif()
- 
  add_custom_target(
-@@ -469,7 +487,9 @@
+     KWinDBusInterfaces
+@@ -477,7 +495,9 @@
          ${KDE_INSTALL_DBUSINTERFACEDIR}
  )
  
@@ -185,9 +192,9 @@ diff -ruN a/src/CMakeLists.txt b/src/CMakeLists.txt
  
  if (KWIN_BUILD_X11)
      install(FILES atoms.h DESTINATION ${KDE_INSTALL_INCLUDEDIR}/kwin COMPONENT Devel)
-diff -ruN a/src/backends/CMakeLists.txt b/src/backends/CMakeLists.txt
---- a/src/backends/CMakeLists.txt	2026-11-03 12:51:57.000000000 +0100
-+++ b/src/backends/CMakeLists.txt	2026-12-04 11:59:51.547128147 +0100
+diff -ruN a/src/backends/CMakeLists.txt s1/src/backends/CMakeLists.txt
+--- a/src/backends/CMakeLists.txt	2026-12-01 08:43:07.000000000 +0100
++++ s1/src/backends/CMakeLists.txt	2026-12-04 15:46:27.087492602 +0100
 @@ -2,7 +2,9 @@
  add_subdirectory(fakeinput)
  add_subdirectory(libinput)
@@ -199,9 +206,9 @@ diff -ruN a/src/backends/CMakeLists.txt b/src/backends/CMakeLists.txt
  if (X11_XCB_FOUND)
      add_subdirectory(x11)
  endif()
-diff -ruN a/src/main_wayland.cpp b/src/main_wayland.cpp
---- a/src/main_wayland.cpp	2026-11-03 12:51:57.000000000 +0100
-+++ b/src/main_wayland.cpp	2026-12-04 11:59:51.547398599 +0100
+diff -ruN a/src/main_wayland.cpp s1/src/main_wayland.cpp
+--- a/src/main_wayland.cpp	2026-12-01 08:43:07.000000000 +0100
++++ s1/src/main_wayland.cpp	2026-12-04 17:23:22.889573168 +0100
 @@ -12,7 +12,9 @@
  
  #include "backends/drm/drm_backend.h"
@@ -210,9 +217,20 @@ diff -ruN a/src/main_wayland.cpp b/src/main_wayland.cpp
  #include "backends/wayland/wayland_backend.h"
 +#endif
  #include "compositor.h"
+ #include "core/gpumanager.h"
  #include "core/outputbackend.h"
- #include "core/session.h"
-@@ -571,6 +573,10 @@
+@@ -286,6 +288,10 @@
+ 
+ int main(int argc, char *argv[])
+ {
++    // libkwin is a static library: its resources (the OpenGL shaders) are only
++    // linked in when something refers to them.
++    Q_INIT_RESOURCE(resources);
++
+ #if defined(Q_OS_LINUX)
+     // Some Linux distros may set ambient capabilities, so clear CAP_SYS_NICE here to avoid
+     // leaking it to all child processes.
+@@ -602,6 +608,10 @@
      }
  #endif
      case BackendType::Wayland: {
@@ -223,7 +241,7 @@ diff -ruN a/src/main_wayland.cpp b/src/main_wayland.cpp
          QString socketName = parser.value(waylandDisplayOption);
          if (socketName.isEmpty()) {
              socketName = qgetenv("WAYLAND_DISPLAY");
-@@ -584,6 +590,7 @@
+@@ -615,6 +625,7 @@
              .fullscreen = fullscreen,
          }));
          break;
@@ -231,11 +249,11 @@ diff -ruN a/src/main_wayland.cpp b/src/main_wayland.cpp
      }
      }
  
-diff -ruN a/src/plugins/CMakeLists.txt b/src/plugins/CMakeLists.txt
---- a/src/plugins/CMakeLists.txt	2026-11-03 12:51:57.000000000 +0100
-+++ b/src/plugins/CMakeLists.txt	2026-12-04 11:59:51.547642114 +0100
+diff -ruN a/src/plugins/CMakeLists.txt s1/src/plugins/CMakeLists.txt
+--- a/src/plugins/CMakeLists.txt	2026-12-01 08:43:07.000000000 +0100
++++ s1/src/plugins/CMakeLists.txt	2026-12-04 15:46:27.087718874 +0100
 @@ -45,6 +45,17 @@
-     file(COPY ${source}/contents ${source}/metadata.json DESTINATION ${CMAKE_BINARY_DIR}/bin/kwin-wayland/scripts/${name})
+     file(COPY ${source}/contents ${source}/metadata.json DESTINATION ${CMAKE_BINARY_DIR}/bin/kwin/scripts/${name})
  endfunction()
  
 +# Wasm Linux: KWIN_BUILD_ALL_PLUGINS=OFF builds only what kwin_wayland links
@@ -252,7 +270,7 @@ diff -ruN a/src/plugins/CMakeLists.txt b/src/plugins/CMakeLists.txt
  add_subdirectory(private)
  
  add_subdirectory(blendchanges)
-@@ -80,7 +91,9 @@
+@@ -81,7 +92,9 @@
  add_subdirectory(mouseclick)
  add_subdirectory(mousekeys)
  add_subdirectory(mousemark)
@@ -261,8 +279,8 @@ diff -ruN a/src/plugins/CMakeLists.txt b/src/plugins/CMakeLists.txt
 +    add_subdirectory(nightlight)
 +endif()
  add_subdirectory(outputlocator)
- add_subdirectory(overview)
  add_subdirectory(qpa)
+ add_subdirectory(scale)
 @@ -103,7 +116,9 @@
  add_subdirectory(startupfeedback)
  add_subdirectory(stickykeys)

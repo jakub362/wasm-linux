@@ -1,5 +1,6 @@
-// KWin test: boots Wasm Linux in headless Chrome, starts KWin (KDE's Wayland
-// compositor, no Plasma) with qt-demo in it and checks that KWin takes over the
+// KWin test: boots Wasm Linux in headless Chrome, checks Mesa's software
+// OpenGL ES (gltest), starts KWin (KDE's Wayland compositor, no Plasma, OpenGL
+// compositing on Mesa) with qt-demo in it and checks that KWin takes over the
 // screen, that the Qt window is composited onto it, and that clicks and keys go
 // through KWin's input handling to the widgets.
 //   node test/kwin-test.mjs [url] [chrome-path] [screenshot-prefix]
@@ -62,7 +63,12 @@ try {
   await page.evaluate(() => window.wlTest.send("\r"));
   await sleep(1000);
 
-  let o = await run("pkg install kwin qt-demo", 600000);
+  // Mesa: EGL on GBM, OpenGL ES in software (softpipe), a triangle drawn and read back.
+  let o = await run("pkg install gltest > /dev/null && gltest", 300000);
+  check(o && /GL_RENDERER softpipe/.test(o) && /triangle OK/.test(o), "OpenGL ES works (Mesa softpipe, gltest)",
+    o && ((o.match(/GL_VERSION [^\n]*/) || [""])[0] + " " + (o.match(/[\d.]+ Mpixel\/s/) || [""])[0]).trim());
+
+  o = await run("pkg install kwin qt-demo", 600000);
   check(o && o.includes("qt-demo 1.0 installed") && /kwin [\d.]+ installed/.test(o) && o.includes("dbus"),
     "pkg install kwin qt-demo (pulls in dbus, fonts...)", o && o.trim().split("\n").slice(-3).join(" | "));
   // Put new windows in the top left corner, so the test knows where the button is.

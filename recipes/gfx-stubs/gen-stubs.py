@@ -3,10 +3,10 @@
 
   gen-stubs.py PREFIX HEADER [cc -E options...] > stubs.c
 
-Wasm Linux has no GPU: KWin renders with QPainter, but it is built against
-EGL, gbm and Vulkan. These stubs let it link; every call reports failure
-(no display, no device, VK_ERROR_INITIALIZATION_FAILED), so nothing takes
-those paths at runtime. The header is run through the preprocessor first, and
+Wasm Linux has no GPU, and no Vulkan driver: KWin is built against Vulkan,
+so these stubs let it link; every call reports failure (no instance, no
+device, VK_ERROR_INITIALIZATION_FAILED) and nothing takes those paths at
+runtime. (OpenGL ES, EGL and GBM come from Mesa, in software.) The header is run through the preprocessor first, and
 the stubs are compiled with it included, so a signature that doesn't match
 the header is a compile error.
 """

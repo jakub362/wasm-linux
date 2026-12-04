@@ -1,0 +1,48 @@
+# Mesa: OpenGL ES 2/3, desktop OpenGL, EGL and GBM in software. The gallium
+# softpipe driver renders on the CPU (no GPU, and no LLVM: Wasm can't generate
+# code at runtime, so not llvmpipe). EGL works on GBM (compositors, on the DRM
+# device's dumb buffers), Wayland (apps) and surfaceless.
+# Static: one archive with everything, installed as libEGL.a, libgbm.a and
+# libGLESv2.a, so a program links whichever it names and gets the rest.
+name=mesa
+version=26.3.1
+kind=lib
+desc="Mesa: software OpenGL ES / EGL / GBM (softpipe)"
+makedepends="libdrm zlib wayland wayland-protocols"
+source="https://archive.mesa3d.org/mesa-26.3.1.tar.xz|4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961"
+
+build() {
+	for p in "$recipedir"/0*.patch; do patch -p1 < "$p" || return 1; done
+	# Static libraries: no shared libraries or dlopen() here.
+	sed -i 's/\bshared_library(/library(/' src/egl/meson.build src/gbm/meson.build \
+		src/gbm/backends/dri/meson.build src/gallium/targets/dri/meson.build \
+		src/mesa/glapi/es2api/meson.build || return 1
+	# libwayland-cursor exports a function with the same name, and everything
+	# is linked statically into one program here.
+	grep -rlw os_create_anonymous_file src | xargs sed -i 's/\bos_create_anonymous_file\b/mesa_os_create_anonymous_file/g' || return 1
+	# uintptr_t is unsigned long on this target; some Mesa printf formats assume
+	# unsigned int on 32-bit, which is only a warning here.
+	sed -i "s/_trial_c += \['-Werror=format', /_trial_c += [/; s/_trial_cpp += \['-Werror=format', /_trial_cpp += [/" meson.build
+	wl_meson -Dplatforms=wayland -Dgallium-drivers=softpipe -Dvulkan-drivers= \
+		-Dllvm=disabled -Ddraw-use-llvm=false -Dglx=disabled -Degl=enabled -Dgbm=enabled \
+		-Dgles1=disabled -Dgles2=enabled -Dopengl=true -Dglvnd=disabled \
+		-Dshader-cache=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled \
+		-Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dgallium-va=disabled \
+		-Dbuild-tests=false -Dvideo-codecs= -Dmicrosoft-clc=disabled -Dspirv-tools=disabled \
+		-Dgallium-rusticl=false -Dperfetto=false
+}
+
+package() {
+	wl_meson_install || return 1
+	local lib="$WL_DEPS/usr/lib" all=mesa-all.a a
+	rm -f "$all"
+	# (The gallium library keeps its .so name, but it is a static archive too.)
+	for a in "$lib"/libEGL.a "$lib"/libgbm.a "$lib"/libGLESv2.a "$lib"/libgallium-*.so "$lib"/gbm/dri_gbm.a; do
+		[ -f "$a" ] || { echo "missing $a"; return 1; }
+		"$AR" qcL "$all" "$a" || return 1
+	done
+	"$AR" s "$all" || return 1
+	for a in libEGL.a libgbm.a libGLESv2.a; do cp "$all" "$lib/$a" || return 1; done
+	rm -f "$lib"/libgallium-*.so "$lib"/gbm/dri_gbm.a
+	sed -i 's/ -lgallium-[0-9.]*//g' "$lib"/pkgconfig/egl.pc "$lib"/pkgconfig/gbm.pc "$lib"/pkgconfig/glesv2.pc
+}

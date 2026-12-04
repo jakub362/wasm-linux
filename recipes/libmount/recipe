@@ -1,0 +1,23 @@
+# libmount and libblkid from util-linux (the libraries only, no programs):
+# KIO's KMountPoint and Solid's fstab backend read the mount table with it.
+name=libmount
+version=2.42.4
+kind=lib
+desc="Mount table library (util-linux's libmount and libblkid)"
+source="https://www.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.4.tar.xz|fbd62a100ab7bb8746ba0661255c3c48185b1e9021507c624da01fbc696330ec"
+
+build() {
+	wl_configure --disable-all-programs --enable-libblkid --enable-libmount \
+		--disable-nls --disable-asciidoc --disable-poman --without-systemd --without-udev \
+		--without-python --without-readline --without-ncursesw --without-ncurses \
+		--without-econf --without-cryptsetup --without-selinux --without-audit || return 1
+	make -j"$WL_JOBS"
+}
+
+package() {
+	make install DESTDIR="$WL_DEPS" || return 1
+	# Static linking: libmount needs libblkid, and CMake's FindLibMount only
+	# links libmount, so libmount.a carries libblkid's objects too.
+	local lib="$WL_DEPS/usr/lib"
+	"$AR" qcL "$lib/libmount.a" "$lib/libblkid.a" && "$AR" s "$lib/libmount.a"
+}

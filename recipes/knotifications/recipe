@@ -1,0 +1,14 @@
+# KDE desktop notifications. Static; built with wl_kde (pkg-build).
+name=knotifications
+version=6.32.0
+kind=lib
+desc="KDE desktop notifications"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kconfig qtdeclarative"
+source="https://download.kde.org/stable/frameworks/6.32/knotifications-6.32.0.tar.xz|5da86674bfbe532427f2ea52c86e6d5220cdfb8d0fadb8cbec2ba53d48ec5be9"
+
+build() {
+	# No sound here: notifications without libcanberra (its backend is optional
+	# in the sources, only the CMake check insists).
+	sed -i 's/find_package(Canberra REQUIRED)/find_package(Canberra)/' CMakeLists.txt || return 1
+	wl_kde
+}

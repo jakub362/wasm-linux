@@ -1,0 +1,84 @@
+softpipe: allocate texture caches when they're first used
+
+softpipe made a texture tile cache for every sampler view slot of every
+shader stage when a context was created: 6 stages x 128 slots x 256 KB,
+about 192 MB, zero-filled. With an MMU most of that is never touched; on
+Linux without an MMU (Wasm Linux) all of it is real memory, and creating a
+context fails with EGL_BAD_ALLOC once a program has used some memory of its
+own (KWin). A slot's cache is now made when a sampler view is first bound
+to it; the places that walk the caches skip slots that don't have one.
+
+diff -ru a/src/gallium/drivers/softpipe/sp_context.c b/src/gallium/drivers/softpipe/sp_context.c
+--- a/src/gallium/drivers/softpipe/sp_context.c	2026-12-04 17:18:11.000211192 +0100
++++ b/src/gallium/drivers/softpipe/sp_context.c	2026-12-04 17:18:11.024941321 +0100
+@@ -240,14 +240,10 @@
+       softpipe->cbuf_cache[i] = sp_create_tile_cache( &softpipe->pipe );
+    softpipe->zsbuf_cache = sp_create_tile_cache( &softpipe->pipe );
+ 
+-   /* Allocate texture caches */
+-   for (sh = 0; sh < ARRAY_SIZE(softpipe->tex_cache); sh++) {
+-      for (i = 0; i < ARRAY_SIZE(softpipe->tex_cache[0]); i++) {
+-         softpipe->tex_cache[sh][i] = sp_create_tex_tile_cache(&softpipe->pipe);
+-         if (!softpipe->tex_cache[sh][i])
+-            goto fail;
+-      }
+-   }
++   /* Texture caches are allocated when a sampler view is first bound to their
++    * slot (softpipe_set_sampler_views): one for every slot of every stage is
++    * 192 MB, which a system without an MMU has to provide for real.
++    */
+ 
+    softpipe->fs_machine = tgsi_exec_machine_create(MESA_SHADER_FRAGMENT);
+ 
+diff -ru a/src/gallium/drivers/softpipe/sp_flush.c b/src/gallium/drivers/softpipe/sp_flush.c
+--- a/src/gallium/drivers/softpipe/sp_flush.c	2026-12-04 17:18:11.009450621 +0100
++++ b/src/gallium/drivers/softpipe/sp_flush.c	2026-12-04 17:18:11.025204521 +0100
+@@ -58,7 +58,8 @@
+ 
+       for (sh = 0; sh < ARRAY_SIZE(softpipe->tex_cache); sh++) {
+          for (i = 0; i < softpipe->num_sampler_views[sh]; i++) {
+-            sp_flush_tex_tile_cache(softpipe->tex_cache[sh][i]);
++            if (softpipe->tex_cache[sh][i])
++               sp_flush_tex_tile_cache(softpipe->tex_cache[sh][i]);
+          }
+       }
+    }
+@@ -176,7 +177,8 @@
+ 
+    for (sh = 0; sh < ARRAY_SIZE(softpipe->tex_cache); sh++) {
+       for (i = 0; i < softpipe->num_sampler_views[sh]; i++) {
+-         sp_flush_tex_tile_cache(softpipe->tex_cache[sh][i]);
++         if (softpipe->tex_cache[sh][i])
++            sp_flush_tex_tile_cache(softpipe->tex_cache[sh][i]);
+       }
+    }
+ 
+diff -ru a/src/gallium/drivers/softpipe/sp_state_sampler.c b/src/gallium/drivers/softpipe/sp_state_sampler.c
+--- a/src/gallium/drivers/softpipe/sp_state_sampler.c	2026-12-04 17:18:11.004871285 +0100
++++ b/src/gallium/drivers/softpipe/sp_state_sampler.c	2026-12-04 17:18:11.025068932 +0100
+@@ -119,8 +119,11 @@
+       struct pipe_sampler_view **pview = &softpipe->sampler_views[shader][start + i];
+ 
+       pipe_sampler_view_reference(pview, views[i]);
+-      sp_tex_tile_cache_set_sampler_view(softpipe->tex_cache[shader][start + i],
+-                                         views[i]);
++      if (views[i] && !softpipe->tex_cache[shader][start + i])
++         softpipe->tex_cache[shader][start + i] = sp_create_tex_tile_cache(pipe);
++      if (softpipe->tex_cache[shader][start + i])
++         sp_tex_tile_cache_set_sampler_view(softpipe->tex_cache[shader][start + i],
++                                            views[i]);
+       /*
+        * We don't really have variants, however some bits are different per shader,
+        * so just copy?
+@@ -139,8 +142,9 @@
+    for (; i < num + unbind_num_trailing_slots; i++) {
+       struct pipe_sampler_view **pview = &softpipe->sampler_views[shader][start + i];
+       pipe_sampler_view_reference(pview, NULL);
+-      sp_tex_tile_cache_set_sampler_view(softpipe->tex_cache[shader][start + i],
+-                                         NULL);
++      if (softpipe->tex_cache[shader][start + i])
++         sp_tex_tile_cache_set_sampler_view(softpipe->tex_cache[shader][start + i],
++                                            NULL);
+    }
+ 
+ 

@@ -1,11 +1,10 @@
-# OpenGL function loader. KWin is built against it and asks it for EGL at
-# startup; here it finds the gfx-stubs functions (no dlopen), which report
-# that there is no GPU, so KWin composites with QPainter.
+# OpenGL function loader (KWin). Without dlopen() it finds Mesa's EGL and GL
+# functions through wl_gl_symbol() (recipes/mesa/0001).
 name=libepoxy
 version=1.5.10
 kind=lib
-desc="OpenGL function pointer management (EGL lookups go to gfx-stubs)"
-makedepends="gfx-stubs"
+desc="OpenGL function pointer management (finds Mesa's functions)"
+makedepends="mesa"
 source="https://deb.debian.org/debian/pool/main/libe/libepoxy/libepoxy_1.5.10.orig.tar.gz|a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15"
 
 build() {

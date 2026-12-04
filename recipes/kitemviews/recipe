@@ -1,0 +1,11 @@
+# KDE item view widgets. Static; built with wl_kde (pkg-build).
+name=kitemviews
+version=6.32.0
+kind=lib
+desc="KDE item view widgets"
+makedepends="extra-cmake-modules kf6-host-tools qtbase"
+source="https://download.kde.org/stable/frameworks/6.32/kitemviews-6.32.0.tar.xz|fcd869d9e7cea6e296ae0240a6fab07f31762afcc3f427381db703f9fddaef28"
+
+build() {
+	wl_kde
+}

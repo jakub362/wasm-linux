@@ -1,0 +1,11 @@
+# KDE text completion. Static; built with wl_kde (pkg-build).
+name=kcompletion
+version=6.32.0
+kind=lib
+desc="KDE text completion"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kcodecs kconfig kwidgetsaddons"
+source="https://download.kde.org/stable/frameworks/6.32/kcompletion-6.32.0.tar.xz|1ec8c0f952af1b18b07c30265610c220acadf429ef1a16558d2c64679b93dcc7"
+
+build() {
+	wl_kde
+}

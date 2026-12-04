@@ -1,10 +1,10 @@
 # KDE window decoration API (KDecoration3), same version as KWin. Static; built with wl_kde (pkg-build).
 name=kdecoration
-version=6.7.6
+version=6.8.4
 kind=lib
 desc="KDE window decoration API (KDecoration3)"
 makedepends="extra-cmake-modules kf6-host-tools qtbase ki18n"
-source="https://download.kde.org/stable/plasma/6.7.6/kdecoration-6.7.6.tar.xz|aef626eba68bf38dc135e7fa86242ea3cd59f909f9575d8f53d1c1df7f0ef9d1"
+source="https://download.kde.org/stable/plasma/6.8.4/kdecoration-6.8.4.tar.xz|1130a11becef73675e45e63896519e09c55519db724dc38134398ce0f149927a"
 
 build() {
 	# Qt Test is only for its unit tests (Qt is built without it here).

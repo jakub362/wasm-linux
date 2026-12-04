@@ -1,0 +1,88 @@
+Mesa without dlopen() (Wasm Linux)
+
+- GBM: in a static build (GBM_BUILTIN_DRI_BACKEND) the dri backend is linked
+  in and used directly instead of being loaded from a dri_gbm.so.
+- EGL: wl_gl_symbol(name) returns any EGL or GL function (eglGetProcAddress
+  covers both); libepoxy uses it instead of dlsym().
+
+diff -ruN a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+--- a/src/egl/main/eglapi.c	2026-12-04 15:26:26.211598175 +0100
++++ b/src/egl/main/eglapi.c	2026-12-04 15:39:24.756413144 +0100
+@@ -2792,6 +2792,16 @@
+    RETURN_EGL_SUCCESS(NULL, ret);
+ }
+ 
++/* Wasm Linux has no dlopen()/dlsym(): libepoxy finds EGL and GL functions
++ * through this instead. */
++PUBLIC void *wl_gl_symbol(const char *name);
++
++PUBLIC void *
++wl_gl_symbol(const char *name)
++{
++   return (void *)eglGetProcAddress(name);
++}
++
+ static int
+ _eglLockDisplayInterop(EGLDisplay dpy, EGLContext context, _EGLDisplay **disp,
+                        _EGLContext **ctx)
+diff -ruN a/src/gbm/main/backend.c b/src/gbm/main/backend.c
+--- a/src/gbm/main/backend.c	2026-12-04 15:26:26.204016085 +0100
++++ b/src/gbm/main/backend.c	2026-12-04 15:26:41.056276838 +0100
+@@ -58,7 +58,8 @@
+ {
+    assert(backend_desc->lib);
+ 
+-   dlclose(backend_desc->lib);
++   if (backend_desc->lib)
++      dlclose(backend_desc->lib);
+    free((void *)backend_desc->name);
+    free((void *)backend_desc);
+ }
+@@ -104,9 +105,33 @@
+    return dev;
+ }
+ 
++#ifdef GBM_BUILTIN_DRI_BACKEND
++/* Built without dlopen() (Wasm Linux): the dri backend is linked in. */
++const struct gbm_backend *gbmint_get_backend(const struct gbm_core *gbm_core);
++
++static struct gbm_device *
++load_builtin_dri_backend(int fd)
++{
++   const struct gbm_backend *gbm_backend = gbmint_get_backend(&gbm_core);
++   struct gbm_backend_desc *backend_desc = create_backend_desc("dri", gbm_backend, NULL);
++   struct gbm_device *dev;
++
++   if (!backend_desc)
++      return NULL;
++   dev = backend_create_device(backend_desc, fd);
++   if (!dev)
++      free_backend_desc(backend_desc);
++   return dev;
++}
++#endif
++
+ static struct gbm_device *
+ load_backend_by_name(const char *name, int fd, bool warn_on_fail)
+ {
++#ifdef GBM_BUILTIN_DRI_BACKEND
++   if (strcmp(name, "dri") == 0)
++      return load_builtin_dri_backend(fd);
++#endif
+    void *lib = loader_open_driver_lib(name, BACKEND_LIB_SUFFIX,
+                                       backend_search_path_vars,
+                                       DEFAULT_BACKENDS_PATH,
+diff -ruN a/src/gbm/meson.build b/src/gbm/meson.build
+--- a/src/gbm/meson.build	2026-12-04 15:27:11.343560138 +0100
++++ b/src/gbm/meson.build	2026-12-04 15:27:11.357589911 +0100
+@@ -13,6 +13,10 @@
+ args_gbm = [
+   '-DDEFAULT_BACKENDS_PATH="@0@"'.format(gbm_backends_path),
+ ]
++if get_option('default_library') == 'static'
++  # No dlopen() for static builds: the dri backend is linked in.
++  args_gbm += ['-DGBM_BUILTIN_DRI_BACKEND']
++endif
+ incs_gbm = [include_directories('main'), inc_loader, inc_gallium, inc_util]
+ 
+ libgbm_name = 'gbm'

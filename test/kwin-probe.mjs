@@ -29,14 +29,15 @@ console.log((await run("pkg install kwin qt-demo > /tmp/i.log 2>&1; tail -1 /tmp
 const d0 = await page.evaluate(() => window.wlTest.display);
 await page.click("#tab-screen");
 t0 = Date.now();
-await run(`startkwin '${prog}' > /tmp/sk.log 2>&1 &`, 10000);
+// VM_ENV="NAME=value ..." sets environment variables for startkwin (and so KWin).
+await run(`${process.env.VM_ENV ? "env " + process.env.VM_ENV + " " : ""}startkwin '${prog}' > /tmp/sk.log 2>&1 &`, 10000);
 let shown = null;
 while (Date.now() - t0 < secs * 1000) {
   const d = await page.evaluate(() => window.wlTest.display).catch(() => null);
   if (d && d0 && d.addr !== d0.addr && !shown) { shown = d; console.log(`screen changed after ${((Date.now() - t0) / 1000).toFixed(1)} s: ${d.width}x${d.height}`); }
   await sleep(1000);
 }
-console.log((await run("cat /tmp/sk.log; tail -30 /tmp/kwin.log; echo ---qt; tail -15 /tmp/qt.log 2>/dev/null; ps | grep -E 'kwin|qt-demo|dbus' | grep -v grep; free", 60000)).trim());
+console.log((await run("cat /tmp/sk.log; tail -" + (process.env.KWIN_TAIL || 30) + " /tmp/kwin.log; echo ---qt; tail -15 /tmp/qt.log 2>/dev/null; ps | grep -E 'kwin|qt-demo|dbus' | grep -v grep; free", 60000)).trim());
 const rlog = await page.evaluate(() => window.wlTest.log);
 console.log("---- runtime log (tail)\n" + rlog.split("\n").slice(-Number(process.env.LOG_LINES || 60)).join("\n"));
 if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });

@@ -1,0 +1,17 @@
+name=gltest
+version=1.0
+mode=native
+desc="OpenGL ES test: EGL on GBM, draws a triangle in software (Mesa), times it"
+depends=""
+makedepends="mesa"
+source="local:$recipedir/src"
+
+build() {
+	# Mesa's shader compiler is C++: link with the C++ driver.
+	$CC $CFLAGS -c gltest.c $(pkg-config --cflags egl glesv2 gbm) || return 1
+	$CXX $CFLAGS -o gltest gltest.o $LDFLAGS $(pkg-config --static --libs egl glesv2 gbm) || return 1
+}
+
+package() {
+	install -Dm755 gltest "$pkgdir/usr/bin/gltest"
+}

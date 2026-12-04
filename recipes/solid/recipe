@@ -1,0 +1,12 @@
+# KDE hardware discovery. Static; built with wl_kde (pkg-build).
+# Devices through udev (libudev-zero) and UPower/UDisks over D-Bus.
+name=solid
+version=6.32.0
+kind=lib
+desc="KDE hardware discovery"
+makedepends="extra-cmake-modules kf6-host-tools qtbase libudev-zero libmount"
+source="https://download.kde.org/stable/frameworks/6.32/solid-6.32.0.tar.xz|9620a6065403c5097fce0518abb7d4f038f4f11327e7ce94094ae9561bce0008"
+
+build() {
+	wl_kde -DUSE_DBUS=ON -DBUILD_DEVICE_BACKEND_imobile=OFF -DBUILD_TOOLS=OFF
+}

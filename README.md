@@ -220,6 +220,21 @@ These go on top of linux-wasm and are worth sending upstream:
 40. **`pkg-build all` and cached libraries:** a library restored from CI's cache was skipped even when its
     package (libinput's data, dbus) wasn't in the repository, so `pkg install tinywl` failed in CI. Such
     libraries are rebuilt when their package is missing.
+41. **Mesa, static:** Mesa builds its EGL, GBM, GLES and gallium libraries as shared libraries and loads its
+    GBM backend with `dlopen()`. Here they're static archives merged into one, with the GBM DRI backend
+    built in (`recipes/mesa/0001`).
+42. **Mesa vs libwayland-cursor:** both export `os_create_anonymous_file()`, which only works when each is
+    its own shared library. Linked into one program (KWin) it was a duplicate symbol; Mesa's is renamed.
+43. **KWin's Vulkan context:** `vk::raii::Context` `dlopen()`s libvulkan.so.1 and called whatever `dlsym()`
+    returned (a crash: "function signature mismatch"). KWin is built with the Vulkan library linked in
+    (`recipes/kwin/0004`), and the Vulkan stub's `vkGetInstanceProcAddr` hands out its failing functions.
+44. **softpipe's texture caches:** every OpenGL context allocated a texture cache for each of the 128 sampler
+    slots of all 6 shader stages, about 192 MB, zero-filled. With an MMU it's never touched; here it's real
+    memory, and KWin's context failed with `EGL_BAD_ALLOC`. They're allocated when a slot is first used now
+    (`recipes/mesa/0002`).
+45. **Resources in static libraries:** KWin's OpenGL shaders are Qt resources in libkwin, and a static
+    library's resource initializer is only linked in when something refers to it ("Failed to read base
+    shader"). `main()` calls `Q_INIT_RESOURCE` (`recipes/kwin/0001`).
 
 ## C++ (`wasm-c++`)
 
@@ -329,34 +344,56 @@ qt-demo (QtWidgets, raster painting) --Qt Wayland plugin, wl_shm buffers--> tiny
 - Qt has D-Bus now (`recipes/dbus`, for KDE), and Qt QML/Quick (`recipes/qtdeclarative`, software
   renderer, no JIT) for KWin.
 
+## Mesa (`gltest`)
+
+```
+program --EGL (GBM / Wayland / surfaceless)--> Mesa 26.3 softpipe (OpenGL ES 3.1, on the CPU)
+```
+
+- `recipes/mesa`: Mesa's gallium softpipe driver renders OpenGL ES 2/3.1 (and desktop OpenGL) on the CPU.
+  Not llvmpipe: that one generates machine code at runtime, and Wasm can't. EGL works on GBM (a compositor
+  on the DRM device), Wayland (apps) and surfaceless; no GLX, Vulkan, shader cache or driconf.
+- Static: everything is one archive, installed as `libEGL.a`, `libgbm.a` and `libGLESv2.a`, so a program
+  links whichever it names and gets the rest. Mesa's shader compiler is C++: link with `$CXX`.
+- Patch 0001: the GBM DRI backend is built in (no `dlopen()`), and `wl_gl_symbol(name)` gives libepoxy
+  Mesa's EGL and GL functions by name (libepoxy's patch calls it instead of `dlsym()`).
+- `pkg install gltest; gltest`: EGL on GBM, a GLES 2 context, draws a triangle into a 256x256 framebuffer,
+  checks the pixels and times full-screen draws (about 17 Mpixel/s for a flat triangle).
+- `recipes/gfx-stubs` is Vulkan only now: the headers and a library whose functions report that there is
+  no Vulkan device (KWin is built against Vulkan).
+
 ## KWin (`startkwin qt-demo`)
 
 ```
-qt-demo --Wayland--> KWin 6.7 (QPainter compositing, libinput) --> /dev/dri/card0 dumb buffers
+qt-demo --Wayland--> KWin 6.8 (OpenGL ES compositing: Mesa softpipe, libinput) --> /dev/dri/card0
                      +-- D-Bus session bus (dbus-daemon), Qt QML, KDE Frameworks 6.32
 ```
 
 - `pkg install kwin qt-demo`, open the Screen tab, then `startkwin qt-demo`. KWin (KDE Plasma's compositor,
   without the Plasma shell) takes over the screen and qt-demo opens in it. `startkwin` starts a D-Bus
-  session bus, KWin on the DRM device (`KWIN_COMPOSE=Q`) and then the program; logs in `/tmp/kwin.log`.
-- **KWin 6.7.6**, not 6.8: KWin 6.8 removed QPainter compositing and needs OpenGL ES, which needs a GPU or a
-  software OpenGL (Mesa) that isn't ported yet. 6.7 is the last KWin that composites in software.
-- KWin is one static program (`kwin_wayland`, 44 MB of Wasm, 13 MB as a package) with Qt QML/Quick, Qt SVG
+  session bus, KWin on the DRM device and then the program; logs in `/tmp/kwin.log`.
+- **KWin 6.8.4** composites with OpenGL ES through EGL on GBM, rendered on the CPU by Mesa's softpipe
+  (`recipes/mesa`). KWin 6.8 has no QPainter compositing any more; 6.7.6 was the last one (its recipe and
+  patches are in the git history). KWin's own Qt Quick content (OSDs, the window switcher) is drawn in
+  software, because Qt itself is built without OpenGL.
+- KWin is one static program (`kwin_wayland`, 61 MB of Wasm with Mesa, 15 MB as a package) with Qt QML/Quick, Qt SVG
   and these KDE Frameworks: KArchive, KConfig, KCoreAddons, KCrash, KDBusAddons, KGlobalAccel, KGuiAddons,
   KI18n, KIdleTime, KPackage, KService, KWidgetsAddons, KWindowSystem, KColorScheme, plus KDecoration.
-  Not built: the configuration modules (they need Kirigami/KSvg), effects (OpenGL), X11/Xwayland, the
+  Not built: the configuration modules (they need Kirigami/KSvg), the effect plugins, X11/Xwayland, the
   screen locker, night light (KNightTime), the system bell (Canberra) and KWin's helper programs.
-- No GPU: `recipes/gfx-stubs` has the EGL, gbm and Vulkan headers and libraries whose functions report that
-  there is no GPU (generated from the headers by `gen-stubs.py`). KWin asks for EGL at startup through
-  libepoxy, which finds the stub functions by name (`wl_gl_symbol`, no `dlopen`), then composites with
-  QPainter into DRM dumb buffers. The gbm stub only knows its DRM file descriptor.
+- KWin finds Mesa's EGL and OpenGL functions through libepoxy, which looks them up by name
+  (`wl_gl_symbol`, no `dlopen`). There is no Vulkan: `recipes/gfx-stubs` has the Vulkan headers and a library
+  whose functions report that there is no Vulkan device; `startkwin` sets `KWIN_DISABLE_VULKAN=1`.
 - KWin patches (`recipes/kwin`): build it static and without what isn't built here (0001), against a Qt
-  without OpenGL (0002, software Qt Quick path), without X11 headers (0003). KWin 6.7 still includes
-  `<xcb/xcb.h>` in some core headers, so libxcb's headers are built too.
-- `test/kwin-test.mjs`: KWin on screen in about 6 s, qt-demo's window about 10 s after `startkwin`, its
-  drawing in the screen's pixels, and a click and typing going through KWin's input handling into Qt.
-  `test/kwin-probe.mjs` starts KWin with any program and prints the logs, processes, memory and the
-  runtime log (Wasm crash stacks; repackage with `WL_KEEP_NAMES=1` for function names).
+  without Qt's OpenGL (0002, software Qt Quick path), without X11 headers (0003), and with the Vulkan library
+  linked in instead of loaded with `dlopen()` (0004). Some core headers still include `<xcb/xcb.h>`, so
+  libxcb's headers are built too.
+- `test/kwin-test.mjs`: `gltest` (Mesa), then KWin on screen and qt-demo's window about 14 s after
+  `startkwin`, its drawing in the screen's pixels, and a click and typing going through KWin's input
+  handling into Qt. `test/kwin-probe.mjs` starts KWin with any program and prints the logs, processes,
+  memory and the runtime log (Wasm crash stacks; repackage with `WL_KEEP_NAMES=1` for function names);
+  `VM_ENV="NAME=value ..."` sets KWin's environment (Mesa's debug output:
+  `EGL_LOG_LEVEL=debug MESA_LOG_LEVEL=debug`).
 
 ## Road to KDE Plasma
 
@@ -364,8 +401,8 @@ qt-demo --Wayland--> KWin 6.7 (QPainter compositing, libinput) --> /dev/dri/card
 2. Threads, shared memory, sockets and the other syscalls Qt and Wayland need (done)
 3. A software-rendered Wayland compositor and a first Wayland app (done)
 4. Qt 6 (software rendering) and C++ (done; static linking)
-5. KDE Frameworks, KWin (QPainter) (done: KWin 6.7 with qt-demo) and the Plasma shell (next: Kirigami,
-   KSvg, Plasma Framework, plasmashell)
+5. KDE Frameworks, Mesa (software OpenGL ES), KWin 6.8 with OpenGL compositing (done) and the Plasma
+   shell (next: Kirigami, KSvg, Plasma Framework, plasmashell)
 6. fork, and shared libraries/dlopen
 
 ## CI (GitHub Actions)
