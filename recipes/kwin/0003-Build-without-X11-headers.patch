@@ -1,0 +1,45 @@
+Build without X11 headers
+
+With KWIN_BUILD_X11=OFF, EffectsHandler and Workspace still included X11
+event filters (and with them <xcb/xcb.h>), and EffectsHandler kept a member
+for one, although only X11 code uses them. Wasm Linux has no X11 headers.
+
+diff -ruN c/src/effect/effecthandler.cpp d/src/effect/effecthandler.cpp
+--- c/src/effect/effecthandler.cpp	2026-11-10 08:26:36.000000000 +0100
++++ d/src/effect/effecthandler.cpp	2026-12-04 10:34:10.509218635 +0100
+@@ -43,7 +43,9 @@
+ #include "sm.h"
+ #include "virtualdesktops.h"
+ #include "wayland_server.h"
++#if KWIN_BUILD_X11
+ #include "window_property_notify_x11_filter.h"
++#endif
+ #include "workspace.h"
+ #if KWIN_BUILD_X11
+ #include "x11window.h"
+diff -ruN c/src/effect/effecthandler.h d/src/effect/effecthandler.h
+--- c/src/effect/effecthandler.h	2026-11-10 08:26:36.000000000 +0100
++++ d/src/effect/effecthandler.h	2026-12-04 10:34:10.509437105 +0100
+@@ -1108,7 +1108,9 @@
+     WorkspaceScene *m_scene;
+     QList<Effect *> m_grabbedMouseEffects;
+     EffectLoader *m_effectLoader;
++#if KWIN_BUILD_X11
+     std::unique_ptr<WindowPropertyNotifyX11Filter> m_x11WindowPropertyNotify;
++#endif
+     KConfigWatcher::Ptr m_configWatcher;
+ };
+ 
+diff -ruN c/src/workspace.cpp d/src/workspace.cpp
+--- c/src/workspace.cpp	2026-11-10 08:26:36.000000000 +0100
++++ d/src/workspace.cpp	2026-12-04 10:52:57.149579896 +0100
+@@ -34,7 +34,9 @@
+ #include "rules.h"
+ #include "screenedge.h"
+ #include "scripting/scripting.h"
++#if KWIN_BUILD_X11
+ #include "syncalarmx11filter.h"
++#endif
+ #include "window.h"
+ #if KWIN_BUILD_TABBOX
+ #include "tabbox/tabbox.h"

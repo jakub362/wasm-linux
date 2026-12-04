@@ -1,0 +1,383 @@
+Build KWin against a Qt without OpenGL
+
+Qt for Wasm Linux has no OpenGL (there's no GPU; KWin composites with
+QPainter and Qt Quick renders in software). The places where KWin uses Qt's
+OpenGL classes (QOpenGLContext, QOpenGLFramebufferObject, QQuickOpenGLUtils,
+QSGOpenGLTexture, QPlatformOpenGLContext) are compiled only when Qt has
+OpenGL: OffscreenQuickView then always takes its software (image) path, and
+KWin's Qt platform plugin offers no OpenGL contexts.
+
+diff -ruN b/src/dbusinterface.cpp c/src/dbusinterface.cpp
+--- b/src/dbusinterface.cpp	2026-11-10 08:26:36.000000000 +0100
++++ c/src/dbusinterface.cpp	2026-12-04 10:25:29.040200781 +0100
+@@ -31,7 +31,9 @@
+ 
+ // Qt
+ #include <QDBusConnection>
++#if QT_CONFIG(opengl)
+ #include <QOpenGLContext>
++#endif
+ 
+ namespace KWin
+ {
+@@ -240,11 +242,12 @@
+ {
+     switch (m_compositor->backend()->compositingType()) {
+     case OpenGLCompositing:
+-        if (QOpenGLContext::openGLModuleType() == QOpenGLContext::LibGLES) {
+-            return QStringLiteral("gles");
+-        } else {
++#if QT_CONFIG(opengl)
++        if (QOpenGLContext::openGLModuleType() != QOpenGLContext::LibGLES) {
+             return QStringLiteral("gl2");
+         }
++#endif
++        return QStringLiteral("gles");
+     case QPainterCompositing:
+         return QStringLiteral("qpainter");
+     case NoCompositing:
+diff -ruN b/src/effect/offscreenquickview.cpp c/src/effect/offscreenquickview.cpp
+--- b/src/effect/offscreenquickview.cpp	2026-11-10 08:26:36.000000000 +0100
++++ c/src/effect/offscreenquickview.cpp	2026-12-04 10:25:56.419758552 +0100
+@@ -39,10 +39,12 @@
+ #include <QScopeGuard>
+ 
+ #include <QOffscreenSurface>
++#if QT_CONFIG(opengl)
+ #include <QOpenGLContext>
+ #include <QOpenGLFramebufferObject>
+-#include <QQuickGraphicsDevice>
+ #include <QQuickOpenGLUtils>
++#endif
++#include <QQuickGraphicsDevice>
+ #include <QQuickRenderTarget>
+ #include <QTimer>
+ #include <private/qeventpoint_p.h> // for QMutableEventPoint
+@@ -65,7 +67,9 @@
+     std::unique_ptr<QQuickWindow> m_view;
+     std::unique_ptr<QQuickRenderControl> m_renderControl;
+     std::unique_ptr<QOffscreenSurface> m_offscreenSurface;
++#if QT_CONFIG(opengl)
+     std::unique_ptr<QOpenGLContext> m_glcontext;
++#endif
+     std::shared_ptr<EglSwapchain> m_swapchain;
+     std::shared_ptr<EglSwapchainSlot> m_currentSlot;
+     std::unique_ptr<ImageItem> m_imageItem;
+@@ -166,7 +170,7 @@
+         d->m_useBlit = true;
+     }
+ 
+-    const bool usingGl = d->m_view->rendererInterface()->graphicsApi() == QSGRendererInterface::OpenGL;
++    const bool usingGl = QT_CONFIG(opengl) && d->m_view->rendererInterface()->graphicsApi() == QSGRendererInterface::OpenGL;
+ 
+     if (!usingGl) {
+         qCDebug(LIBKWINEFFECTS) << "QtQuick Software rendering mode detected";
+@@ -175,6 +179,7 @@
+         d->m_item = d->m_imageItem.get();
+         // explicitly do not call QQuickRenderControl::initialize, see Qt docs
+     } else {
++#if QT_CONFIG(opengl)
+         QSurfaceFormat format;
+         format.setOption(QSurfaceFormat::ResetNotification);
+         format.setDepthBufferSize(16);
+@@ -200,6 +205,7 @@
+         d->m_glcontext->doneCurrent();
+         d->m_surfaceItem = std::make_unique<QuickViewItem>(this, effects->scene()->overlayItem());
+         d->m_item = d->m_surfaceItem.get();
++#endif
+     }
+     connect(this, &OffscreenQuickView::geometryChanged, d->m_item, [this]() {
+         d->m_item->setGeometry(geometry());
+@@ -232,10 +238,12 @@
+     disconnect(d->m_renderControl.get(), &QQuickRenderControl::renderRequested, this, &OffscreenQuickView::handleRenderRequested);
+     disconnect(d->m_renderControl.get(), &QQuickRenderControl::sceneChanged, this, &OffscreenQuickView::handleSceneChanged);
+ 
++#if QT_CONFIG(opengl)
+     if (d->m_glcontext) {
+         // close the view whilst we have an active GL context
+         d->m_glcontext->makeCurrent(d->m_offscreenSurface.get());
+     }
++#endif
+ 
+     d->m_view.reset();
+     d->m_renderControl.reset();
+@@ -301,7 +309,11 @@
+         return;
+     }
+ 
++#if QT_CONFIG(opengl)
+     bool usingGl = d->m_glcontext != nullptr;
++#else
++    const bool usingGl = false;
++#endif
+     EglContext *previousContext = EglContext::currentContext();
+     const auto restoreContext = qScopeGuard([previousContext]() {
+         if (previousContext) {
+@@ -310,6 +322,7 @@
+     });
+     std::unique_ptr<GLRenderTimeQuery> renderTime;
+ 
++#if QT_CONFIG(opengl)
+     if (usingGl) {
+         if (!d->m_glcontext->makeCurrent(d->m_offscreenSurface.get())) {
+             // probably a context loss event, kwin is about to reset all the effects anyway
+@@ -373,6 +386,7 @@
+         renderTarget.setMirrorVertically(true);
+         d->m_view->setRenderTarget(renderTarget);
+     }
++#endif
+ 
+     d->m_renderControl->polishItems();
+     if (usingGl) {
+@@ -384,24 +398,29 @@
+         d->m_renderControl->endFrame();
+     }
+ 
++#if QT_CONFIG(opengl)
+     if (usingGl) {
+         QQuickOpenGLUtils::resetOpenGLState();
+     }
++#endif
+ 
+     if (d->m_useBlit) {
+         d->m_image = d->m_view->grabWindow();
+         d->m_imageItem->setImage(d->m_image);
+         d->m_imageItem->setSize(geometry().size());
+     } else {
++#if QT_CONFIG(opengl)
+         EGLNativeFence fence(EglContext::currentContext()->displayObject());
+         d->m_surfaceItem->setBuffer(d->m_currentSlot->buffer(), fence.takeFileDescriptor());
+         d->m_surfaceItem->setBufferReleasePoint(d->m_currentSlot->releasePoint());
+         d->m_surfaceItem->setBufferSourceBox(Rect(QPoint(), d->m_swapchain->size()));
+         d->m_surfaceItem->setDestinationSize(geometry().size());
+         d->m_surfaceItem->addDamage(Rect(QPoint(), d->m_swapchain->size()));
++#endif
+     }
+     d->m_item->setPosition(geometry().topLeft());
+ 
++#if QT_CONFIG(opengl)
+     if (usingGl) {
+         EGLNativeFence fence(EglContext::currentContext()->displayObject());
+         d->m_swapchain->release(d->m_currentSlot, fence.takeFileDescriptor());
+@@ -412,6 +431,7 @@
+         }
+         d->m_glcontext->doneCurrent();
+     }
++#endif
+     d->m_item->scheduleRepaint(d->m_item->rect());
+ }
+ 
+@@ -639,13 +659,15 @@
+ 
+ void OffscreenQuickView::Private::releaseResources()
+ {
++#if QT_CONFIG(opengl)
+     if (m_glcontext) {
+         m_glcontext->makeCurrent(m_offscreenSurface.get());
+         m_view->releaseResources();
+         m_glcontext->doneCurrent();
+-    } else {
+-        m_view->releaseResources();
++        return;
+     }
++#endif
++    m_view->releaseResources();
+ }
+ 
+ void OffscreenQuickView::Private::updateTouchState(Qt::TouchPointState state, qint32 id, const QPointF &pos)
+diff -ruN b/src/opengl/eglcontext.cpp c/src/opengl/eglcontext.cpp
+--- b/src/opengl/eglcontext.cpp	2026-11-10 08:26:36.000000000 +0100
++++ c/src/opengl/eglcontext.cpp	2026-12-04 10:25:29.040569597 +0100
+@@ -22,7 +22,9 @@
+ #include "opengl/glutils.h"
+ #include "utils/common.h"
+ 
++#if QT_CONFIG(opengl)
+ #include <QOpenGLContext>
++#endif
+ #include <drm_fourcc.h>
+ 
+ namespace KWin
+@@ -126,9 +128,11 @@
+ {
+     if (m_failed) {
+         return false;
++#if QT_CONFIG(opengl)
+     } else if (QOpenGLContext *context = QOpenGLContext::currentContext()) {
+         // Workaround to tell Qt that no QOpenGLContext is current
+         context->doneCurrent();
++#endif
+     } else if (s_currentContext == this) {
+         // nothing to do
+         return true;
+diff -ruN b/src/opengl/egldisplay.cpp c/src/opengl/egldisplay.cpp
+--- b/src/opengl/egldisplay.cpp	2026-11-10 08:26:36.000000000 +0100
++++ c/src/opengl/egldisplay.cpp	2026-12-04 10:25:29.039837462 +0100
+@@ -16,7 +16,9 @@
+ #include "utils/common.h"
+ #include "utils/envvar.h"
+ 
++#if QT_CONFIG(opengl)
+ #include <QOpenGLContext>
++#endif
+ #include <drm_fourcc.h>
+ 
+ #ifndef EGL_DRM_RENDER_NODE_FILE_EXT
+diff -ruN b/src/opengl/eglutils_p.h c/src/opengl/eglutils_p.h
+--- b/src/opengl/eglutils_p.h	2026-11-10 08:26:36.000000000 +0100
++++ c/src/opengl/eglutils_p.h	2026-12-04 10:25:29.039747900 +0100
+@@ -8,7 +8,9 @@
+ */
+ #pragma once
+ 
++#if QT_CONFIG(opengl)
+ #include <QOpenGLContext>
++#endif
+ #include <QString>
+ #include <epoxy/egl.h>
+ 
+diff -ruN b/src/opengl/glplatform.cpp c/src/opengl/glplatform.cpp
+--- b/src/opengl/glplatform.cpp	2026-11-10 08:26:36.000000000 +0100
++++ c/src/opengl/glplatform.cpp	2026-12-04 10:25:29.039627069 +0100
+@@ -11,7 +11,9 @@
+ #include <epoxy/gl.h>
+ 
+ #include <QDebug>
++#if QT_CONFIG(opengl)
+ #include <QOpenGLContext>
++#endif
+ #include <QRegularExpression>
+ #include <QStringList>
+ 
+diff -ruN b/src/options.cpp c/src/options.cpp
+--- b/src/options.cpp	2026-11-10 08:26:36.000000000 +0100
++++ c/src/options.cpp	2026-12-04 10:25:29.038506457 +0100
+@@ -20,7 +20,9 @@
+ 
+ #include "settings.h"
+ #include "workspace.h"
++#if QT_CONFIG(opengl)
+ #include <QOpenGLContext>
++#endif
+ #include <QQmlEngine>
+ 
+ #endif // KCMRULES
+diff -ruN b/src/plugins/qpa/CMakeLists.txt c/src/plugins/qpa/CMakeLists.txt
+--- b/src/plugins/qpa/CMakeLists.txt	2026-11-10 08:26:36.000000000 +0100
++++ c/src/plugins/qpa/CMakeLists.txt	2026-12-04 11:03:06.773566205 +0100
+@@ -2,7 +2,6 @@
+ target_sources(KWinQpaPlugin PRIVATE
+     backingstore.cpp
+     clipboard.cpp
+-    eglplatformcontext.cpp
+     integration.cpp
+     main.cpp
+     offscreensurface.cpp
+@@ -18,6 +17,11 @@
+     DEFAULT_SEVERITY Critical
+ )
+ 
++# OpenGL contexts for KWin's own Qt windows, when Qt has OpenGL.
++if (QT_FEATURE_opengl)
++    target_sources(KWinQpaPlugin PRIVATE eglplatformcontext.cpp)
++endif()
++
+ target_compile_definitions(KWinQpaPlugin PRIVATE QT_STATICPLUGIN)
+ 
+ target_link_libraries(KWinQpaPlugin PRIVATE
+diff -ruN b/src/plugins/qpa/integration.cpp c/src/plugins/qpa/integration.cpp
+--- b/src/plugins/qpa/integration.cpp	2026-11-10 08:26:36.000000000 +0100
++++ c/src/plugins/qpa/integration.cpp	2026-12-04 11:03:06.789560907 +0100
+@@ -15,7 +15,9 @@
+ #include "core/output.h"
+ #include "core/renderbackend.h"
+ #include "core/renderdevice.h"
++#if QT_CONFIG(opengl)
+ #include "eglplatformcontext.h"
++#endif
+ #include "inputmethod.h"
+ #include "internalinputmethodcontext.h"
+ #include "logging.h"
+@@ -86,7 +88,9 @@
+ {
+     switch (cap) {
+     case ThreadedPixmaps:
++#if QT_CONFIG(opengl)
+     case OpenGL:
++#endif
+     case MultipleWindows:
+     case NonFullScreenWindows:
+     case OffscreenSurface:
+@@ -155,6 +159,7 @@
+     return QStringList({QLatin1StringView(QGenericUnixTheme::name)});
+ }
+ 
++#if QT_CONFIG(opengl)
+ QPlatformOpenGLContext *Integration::createPlatformOpenGLContext(QOpenGLContext *context) const
+ {
+     if (!m_eglContext || m_eglContext->isFailed()) {
+@@ -168,6 +173,7 @@
+     connect(Compositor::self(), &Compositor::aboutToDestroy, ret, &EGLPlatformContext::invalidateContext);
+     return ret;
+ }
++#endif
+ 
+ QPlatformAccessibility *Integration::accessibility() const
+ {
+diff -ruN b/src/plugins/qpa/integration.h c/src/plugins/qpa/integration.h
+--- b/src/plugins/qpa/integration.h	2026-11-10 08:26:36.000000000 +0100
++++ c/src/plugins/qpa/integration.h	2026-12-04 11:03:06.774052255 +0100
+@@ -43,7 +43,9 @@
+     QPlatformFontDatabase *fontDatabase() const override;
+     QStringList themeNames() const override;
+     QPlatformTheme *createPlatformTheme(const QString &name) const override;
++#if QT_CONFIG(opengl)
+     QPlatformOpenGLContext *createPlatformOpenGLContext(QOpenGLContext *context) const override;
++#endif
+     QPlatformAccessibility *accessibility() const override;
+     QPlatformNativeInterface *nativeInterface() const override;
+     QPlatformInputContext *inputContext() const override;
+diff -ruN b/src/scripting/windowthumbnailitem.cpp c/src/scripting/windowthumbnailitem.cpp
+--- b/src/scripting/windowthumbnailitem.cpp	2026-11-10 08:26:36.000000000 +0100
++++ c/src/scripting/windowthumbnailitem.cpp	2026-12-04 10:44:25.893010386 +0100
+@@ -23,7 +23,9 @@
+ #include "window.h"
+ #include "workspace.h"
+ 
++#if QT_CONFIG(opengl)
+ #include <QOpenGLContext>
++#endif
+ #include <QQuickWindow>
+ #include <QRunnable>
+ #include <QSGImageNode>
+@@ -67,8 +69,12 @@
+     if (!m_offscreenTexture) {
+         return;
+     }
++#if QT_CONFIG(opengl)
+     const bool hasContext = QOpenGLContext::currentContext()
+         || m_context->makeCurrent();
++#else
++    const bool hasContext = m_context->makeCurrent();
++#endif
+     m_offscreenTarget.reset();
+     m_offscreenTexture.reset();
+ 
+@@ -187,14 +193,16 @@
+ void ThumbnailTextureProvider::setTexture(const std::shared_ptr<GLTexture> &nativeTexture)
+ {
+     if (m_nativeTexture != nativeTexture) {
+-        const GLuint textureId = nativeTexture->texture();
+         m_nativeTexture = nativeTexture;
++#if QT_CONFIG(opengl)
++        const GLuint textureId = nativeTexture->texture();
+         m_texture.reset(QNativeInterface::QSGOpenGLTexture::fromNative(textureId, m_window,
+                                                                        nativeTexture->size(),
+                                                                        QQuickWindow::TextureHasAlphaChannel));
+         m_texture->setFiltering(QSGTexture::Linear);
+         m_texture->setHorizontalWrapMode(QSGTexture::ClampToEdge);
+         m_texture->setVerticalWrapMode(QSGTexture::ClampToEdge);
++#endif
+     }
+ 
+     // The textureChanged signal must be emitted also if only texture data changes.

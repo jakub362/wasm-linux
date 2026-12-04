@@ -32,6 +32,8 @@ for a in "$@"; do
 		-Wl,--enable-new-dtags|-Wl,--disable-new-dtags) continue ;;
 		# Undefined symbols are imports here (KDE's CMake settings add this one).
 		-Wl,--no-undefined) continue ;;
+		# Nor an RPATH: programs are single modules.
+		-Wl,-rpath,*|-Wl,-rpath=*|-Wl,-rpath-link,*|-Wl,-rpath-link=*) continue ;;
 	esac
 	set -- "$@" "$a"
 done

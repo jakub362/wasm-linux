@@ -10,11 +10,18 @@ makedepends="qtbase qtsvg qtdeclarative extra-cmake-modules kf6-host-tools plasm
 source="https://download.kde.org/stable/plasma/6.8.3/kwin-6.8.3.tar.xz|fd5cb783f220ea4526a9afee2f72b582c3e87ef7f91b19bc5c7a6662ffe7fbdc"
 
 build() {
-	patch -p1 < "$recipedir/0001-Build-for-Wasm-Linux.patch" || return 1
+	for p in "$recipedir"/0*.patch; do patch -p1 < "$p" || return 1; done
 	# KWin generates code with its own Wayland scanner, which runs on the build machine.
-	(cd src/wayland/tools && wl_host_cmake "$PWD/_host/inst" -DECM_DIR="$WL_DEPS/usr/share/ECM/cmake") || return 1
-	wl_kde_build -DQTWAYLANDSCANNER_KDE_EXECUTABLE="$PWD/src/wayland/tools/_host/qtwaylandscanner_kde" \
-		-DKWIN_BUILD_ALL_PLUGINS=OFF -DKWIN_BUILD_X11=OFF -DKWIN_BUILD_KCMS=OFF -DKWIN_BUILD_DECORATIONS=OFF \
+	(cd src/wayland/tools &&
+		env -u CC -u CXX -u CFLAGS -u CXXFLAGS -u LDFLAGS -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
+			cmake -G Ninja -S . -B _host -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$WL_HOST/qt6" \
+			-DECM_DIR="$WL_DEPS/usr/share/ECM/cmake" &&
+		env -u CC -u CXX ninja -C _host) || return 1
+	# Optimised for size (kwin_wayland is downloaded on install), not -O3.
+	# libinput is static: its own dependencies (libevdev, mtdev) are linked in too.
+	LDFLAGS="$LDFLAGS -levdev -lmtdev" wl_kde_build -DQTWAYLANDSCANNER_KDE_EXECUTABLE="$PWD/src/wayland/tools/_host/qtwaylandscanner_kde" \
+		-DCMAKE_C_FLAGS_RELEASE="-Oz -DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="-Oz -DNDEBUG" \
+		-DKWIN_BUILD_ALL_PLUGINS=OFF -DKWIN_BUILD_HELPERS=OFF -DKWIN_BUILD_X11=OFF -DKWIN_BUILD_KCMS=OFF -DKWIN_BUILD_DECORATIONS=OFF \
 		-DKWIN_BUILD_NOTIFICATIONS=OFF -DKWIN_BUILD_SCREENLOCKER=OFF -DKWIN_BUILD_TABBOX=OFF \
 		-DKWIN_BUILD_GLOBALSHORTCUTS=OFF -DKWIN_BUILD_RUNNERS=OFF -DKWIN_BUILD_OVERVIEW=OFF \
 		-DKWIN_BUILD_ACTIVITIES=OFF -DKWIN_BUILD_EIS=OFF -DKWIN_BUILD_QACCESSIBILITYCLIENT=OFF \
