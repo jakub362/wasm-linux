@@ -76,9 +76,6 @@ jobs:
 
       - name: Build packages
         id: packages
-        # KWin is being ported: its build may fail without failing the run.
-        env:
-          WL_ALLOW_FAIL: kwin
         run: ./build.sh packages
 
       # Saved after a failed build too: the libraries that did build are kept.
@@ -105,7 +102,7 @@ jobs:
           python3 serve.py 8000 ../out/web > /tmp/serve.log 2>&1 &
           sleep 2
           failed=0
-          for t in boot display wayland qt; do
+          for t in boot display wayland qt kwin; do
             echo "::group::$t test"
             if timeout 1200 node "$t-test.mjs" http://127.0.0.1:8000/ /usr/bin/google-chrome > "/tmp/$t-test.txt" 2>&1; then
               result=passed

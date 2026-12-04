@@ -205,6 +205,21 @@ These go on top of linux-wasm and are worth sending upstream:
 34. **libc++abi:** its configure checks only compile, so it believed musl has `__cxa_thread_atexit_impl`
     and called it; it uses its own fallback now. **wayland:** the static libraries carry libffi, for builds
     that don't ask pkg-config (Qt).
+35. **Qt QML on Linux without an MMU:** the JavaScript engine reserves memory and commits it with
+    `mprotect()`, which NOMMU Linux doesn't have (`ENOSYS`); KWin crashed creating its scripting engine.
+    `ENOSYS` means there's nothing to commit there (`recipes/qtdeclarative/0001`).
+36. **libepoxy without `dlopen()`:** it aborted with "Couldn't open libEGL.so.1". It finds EGL functions
+    through `wl_gl_symbol(name)` from the linked EGL library now (`recipes/libepoxy/0001`).
+37. **zlib vs Qt's bundled zlib:** with zlib's headers in `/usr/include`, Qt modules compiled against them
+    instead of Qt's `z_`-prefixed copy and called `inflate()`, which nothing defined. zlib's headers live in
+    `/usr/include/zlib` now.
+38. **KDE install paths:** ECM asked `qtpaths` where Qt's plugins and metatypes go, which answers for the
+    build machine's Qt, so KDE libraries installed files under `out/host`. The paths are given now.
+39. **D-Bus:** `dbus-daemon` failed with "Memory allocation failure" because uid 0 had no `/etc/passwd`
+    entry; the system has `/etc/passwd` and `/etc/group` now.
+40. **`pkg-build all` and cached libraries:** a library restored from CI's cache was skipped even when its
+    package (libinput's data, dbus) wasn't in the repository, so `pkg install tinywl` failed in CI. Such
+    libraries are rebuilt when their package is missing.
 
 ## C++ (`wasm-c++`)
 
@@ -311,9 +326,37 @@ qt-demo (QtWidgets, raster painting) --Qt Wayland plugin, wl_shm buffers--> tiny
   a click fires the button's `clicked()`, typing goes into the text field.
 - Debugging: `__wl_host_call(0x57ac, 0, 0, 0, 0)` from a program logs where its thread is (the Wasm stack) in
   the page's runtime log, and a Wasm crash logs its stack too.
-- Next: KDE Frameworks need D-Bus (Qt is built without it for now) and the Plasma shell needs QtDeclarative
-  (QML). Every package is in the boot download today (16.9 MB with Qt); packages should be fetched when
-  installed, and programs linked with `--gc-sections` and fewer exports (`--export-all` makes them big).
+- Qt has D-Bus now (`recipes/dbus`, for KDE), and Qt QML/Quick (`recipes/qtdeclarative`, software
+  renderer, no JIT) for KWin.
+
+## KWin (`startkwin qt-demo`)
+
+```
+qt-demo --Wayland--> KWin 6.7 (QPainter compositing, libinput) --> /dev/dri/card0 dumb buffers
+                     +-- D-Bus session bus (dbus-daemon), Qt QML, KDE Frameworks 6.32
+```
+
+- `pkg install kwin qt-demo`, open the Screen tab, then `startkwin qt-demo`. KWin (KDE Plasma's compositor,
+  without the Plasma shell) takes over the screen and qt-demo opens in it. `startkwin` starts a D-Bus
+  session bus, KWin on the DRM device (`KWIN_COMPOSE=Q`) and then the program; logs in `/tmp/kwin.log`.
+- **KWin 6.7.6**, not 6.8: KWin 6.8 removed QPainter compositing and needs OpenGL ES, which needs a GPU or a
+  software OpenGL (Mesa) that isn't ported yet. 6.7 is the last KWin that composites in software.
+- KWin is one static program (`kwin_wayland`, 44 MB of Wasm, 13 MB as a package) with Qt QML/Quick, Qt SVG
+  and these KDE Frameworks: KArchive, KConfig, KCoreAddons, KCrash, KDBusAddons, KGlobalAccel, KGuiAddons,
+  KI18n, KIdleTime, KPackage, KService, KWidgetsAddons, KWindowSystem, KColorScheme, plus KDecoration.
+  Not built: the configuration modules (they need Kirigami/KSvg), effects (OpenGL), X11/Xwayland, the
+  screen locker, night light (KNightTime), the system bell (Canberra) and KWin's helper programs.
+- No GPU: `recipes/gfx-stubs` has the EGL, gbm and Vulkan headers and libraries whose functions report that
+  there is no GPU (generated from the headers by `gen-stubs.py`). KWin asks for EGL at startup through
+  libepoxy, which finds the stub functions by name (`wl_gl_symbol`, no `dlopen`), then composites with
+  QPainter into DRM dumb buffers. The gbm stub only knows its DRM file descriptor.
+- KWin patches (`recipes/kwin`): build it static and without what isn't built here (0001), against a Qt
+  without OpenGL (0002, software Qt Quick path), without X11 headers (0003). KWin 6.7 still includes
+  `<xcb/xcb.h>` in some core headers, so libxcb's headers are built too.
+- `test/kwin-test.mjs`: KWin on screen in about 6 s, qt-demo's window about 10 s after `startkwin`, its
+  drawing in the screen's pixels, and a click and typing going through KWin's input handling into Qt.
+  `test/kwin-probe.mjs` starts KWin with any program and prints the logs, processes, memory and the
+  runtime log (Wasm crash stacks; repackage with `WL_KEEP_NAMES=1` for function names).
 
 ## Road to KDE Plasma
 
@@ -321,16 +364,17 @@ qt-demo (QtWidgets, raster painting) --Qt Wayland plugin, wl_shm buffers--> tiny
 2. Threads, shared memory, sockets and the other syscalls Qt and Wayland need (done)
 3. A software-rendered Wayland compositor and a first Wayland app (done)
 4. Qt 6 (software rendering) and C++ (done; static linking)
-5. KDE Frameworks, KWin (QPainter) and the Plasma shell
+5. KDE Frameworks, KWin (QPainter) (done: KWin 6.7 with qt-demo) and the Plasma shell (next: Kirigami,
+   KSvg, Plasma Framework, plasmashell)
 6. fork, and shared libraries/dlopen
 
 ## CI (GitHub Actions)
 
 `.github/workflows/build.yml` builds everything from scratch on a GitHub runner (toolchain, kernel, packages,
-website) and runs the four headless Chrome tests. The LLVM toolchain and the built libraries (`out/deps`,
-`out/host`, Qt included) are cached between runs. Each run publishes `web.tar.gz` (the website),
-`deps.tar.gz` (libraries and build-machine tools, to continue building elsewhere) and the test logs to the
-`ci-latest` release.
+website) and runs the five headless Chrome tests (boot, display, Wayland, Qt, KWin). The LLVM toolchain and
+the built libraries (`out/deps`, `out/host`, Qt included) are cached between runs, also after a failed run.
+Each run publishes `web.tar.gz` (the website), `deps.tar.gz` (libraries and build-machine tools, to continue
+building elsewhere) and the test logs to the `ci-latest` release.
 
 ## Hosting
 

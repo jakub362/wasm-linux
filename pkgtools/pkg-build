@@ -377,8 +377,11 @@ case "$cmd" in
 			# Libraries that are built already (same version) are kept: Qt takes an hour.
 			# WL_REBUILD_LIBS=1 rebuilds them too.
 			n=$(sed -n 's/^name=//p' "$r/recipe"); v=$(sed -n 's/^version=//p' "$r/recipe")
+			# A library that also makes a package (its recipe fills $pkgdir, like libinput's
+			# data files) is only kept if that package is in the repository too.
 			if [ "${WL_REBUILD_LIBS:-0}" != 1 ] && grep -q '^kind=lib' "$r/recipe" &&
-			   [ "$(cat "$WL_DEPS/.built/$n" 2>/dev/null)" = "$v $(recipe_hash "$r")" ]; then
+			   [ "$(cat "$WL_DEPS/.built/$n" 2>/dev/null)" = "$v $(recipe_hash "$r")" ] &&
+			   { ! grep -q 'pkgdir' "$r/recipe" || [ -f "$REPO/$n-$v.pkg" ]; }; then
 				log "$n $v: built already"
 				continue
 			fi

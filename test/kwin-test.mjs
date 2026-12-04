@@ -99,14 +99,19 @@ try {
   let sky = 0, ball = 0;
   if (started) {
     await sleep(2000);
-    for (let y = 0; y < Math.min(started.height, 480); y += 6) {
-      for (let x = 0; x < Math.min(started.width, 640); x += 6) {
-        const p = await pixel(x, y);
-        const r = p >> 16, g = (p >> 8) & 255, b = p & 255;
-        if (r < 0x40 && g >= 0x30 && g <= 0x80 && b >= 0x68) sky++;
-        if (r > 0xe0 && g > 0xa0 && g < 0xe0 && b < 0x40) ball++;
+    // KWin makes the window bigger than tinywl does: sample the whole screen (in the page, one call).
+    [sky, ball] = await page.evaluate((w, h) => {
+      let sky = 0, ball = 0;
+      for (let y = 0; y < h; y += 8) {
+        for (let x = 0; x < w; x += 8) {
+          const p = window.wlTest.pixel(x, y);
+          const r = p >> 16, g = (p >> 8) & 255, b = p & 255;
+          if (r < 0x40 && g >= 0x30 && g <= 0x80 && b >= 0x68) sky++;
+          if (r > 0xe0 && g > 0xa0 && g < 0xe0 && b < 0x40) ball++;
+        }
       }
-    }
+      return [sky, ball];
+    }, started.width, started.height);
   }
   check(sky > 100, "Qt's drawing is on the screen (gradient)", `${sky} sampled pixels`);
   check(ball > 0, "the yellow ball is on the screen", `${ball} sampled pixels`);
