@@ -1,3 +1,4 @@
+# KDE D-Bus additions. Static; built with wl_kde (pkg-build).
 name=kdbusaddons
 version=6.32.0
 kind=lib

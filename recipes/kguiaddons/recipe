@@ -1,3 +1,4 @@
+# KDE additions to QtGui. Static; built with wl_kde (pkg-build).
 name=kguiaddons
 version=6.32.0
 kind=lib

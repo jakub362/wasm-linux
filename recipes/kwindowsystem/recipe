@@ -1,3 +1,4 @@
+# KDE window system access. Static; built with wl_kde (pkg-build).
 # Without its Wayland plugin (a runtime-loaded module): KWin brings its own.
 name=kwindowsystem
 version=6.32.0

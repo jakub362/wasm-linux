@@ -1,3 +1,4 @@
+# KDE translations (gettext via musl). Static; built with wl_kde (pkg-build).
 name=ki18n
 version=6.32.0
 kind=lib

@@ -1,3 +1,4 @@
+# KDE crash handling. Static; built with wl_kde (pkg-build).
 name=kcrash
 version=6.32.0
 kind=lib

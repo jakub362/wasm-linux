@@ -1,3 +1,4 @@
+# KDE additions to QtWidgets. Static; built with wl_kde (pkg-build).
 name=kwidgetsaddons
 version=6.32.0
 kind=lib

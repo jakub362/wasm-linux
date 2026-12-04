@@ -1,3 +1,4 @@
+# KDE global shortcuts (client library). Static; built with wl_kde (pkg-build).
 name=kglobalaccel
 version=6.32.0
 kind=lib

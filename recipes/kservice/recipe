@@ -1,3 +1,4 @@
+# KDE services and plugins. Static; built with wl_kde (pkg-build).
 name=kservice
 version=6.32.0
 kind=lib
