@@ -1,0 +1,13 @@
+# Qt Shader Tools for Wasm Linux (static). Nothing here runs it, but cross builds
+# of Qt Quick find the shader build functions through the target's ShaderTools
+# package (the shaders themselves are compiled by qt6-host-shadertools).
+name=qtshadertools
+version=6.12.1
+kind=lib
+desc="Qt 6 Shader Tools module (static; build-time only)"
+makedepends="qtbase qt6-host-shadertools"
+source="https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtshadertools-everywhere-src-6.12.1.tar.xz|f8c5b9c91eca0927198918c537d1b4d515f96dc9a3b178a88a1ff1d2f85c7877"
+
+build() {
+	wl_qt_module
+}
