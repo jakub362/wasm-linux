@@ -180,7 +180,7 @@ wl_host_cmake() {
 # A Qt module (qtsvg, qtdeclarative...) for Wasm Linux, static, against the qtbase recipe.
 wl_qt_module() {
 	wl_cmake -DQT_HOST_PATH="$WL_HOST/qt6" -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF \
-		-DQT_GENERATE_SBOM=OFF "$@" || return 1
+		-DQT_GENERATE_SBOM=OFF -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON "$@" || return 1
 	wl_cmake_install
 }
 # KDE Frameworks and Plasma libraries: CMake with ECM, static, no tests/docs/translations.
