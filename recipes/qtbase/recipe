@@ -1,13 +1,14 @@
-# Qt 6 base modules for Wasm Linux: Core, Gui, Widgets, Network, Xml, Concurrent, DBus.
+# Qt 6 base modules for Wasm Linux: Core, Gui, Widgets, Network (TLS through
+# OpenSSL), Xml, Concurrent, DBus, Sql (SQLite), PrintSupport, Test.
 # Static, software rendering only (no OpenGL), with the Wayland (default) and
-# linuxfb platform plugins. Bundled freetype, harfbuzz,
-# libpng, libjpeg, zlib, pcre2: fewer moving parts. No fontconfig: Qt scans
-# /usr/lib/fonts (or $QT_QPA_FONTDIR) itself.
+# linuxfb platform plugins. Bundled freetype, harfbuzz, libpng, libjpeg, zlib,
+# pcre2, sqlite: fewer moving parts. No fontconfig: Qt scans /usr/lib/fonts
+# (or $QT_QPA_FONTDIR) itself.
 name=qtbase
 version=6.12.1
 kind=lib
 desc="Qt 6 base modules (static)"
-makedepends="libcxx qt6-host xkbcommon wayland wayland-protocols dbus"
+makedepends="libcxx qt6-host xkbcommon wayland wayland-protocols dbus openssl"
 source="https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz|cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53"
 
 build() {
@@ -22,9 +23,9 @@ build() {
 		-DFEATURE_linuxfb=ON -DFEATURE_evdev=ON \
 		-DFEATURE_libinput=OFF -DFEATURE_mtdev=OFF -DFEATURE_tslib=OFF \
 		-DFEATURE_dbus=ON -DFEATURE_dbus_linked=ON -DFEATURE_icu=OFF -DFEATURE_glib=OFF -DFEATURE_fontconfig=OFF \
-		-DFEATURE_journald=OFF -DFEATURE_openssl=OFF -DFEATURE_libproxy=OFF -DFEATURE_gssapi=OFF \
+		-DFEATURE_journald=OFF -DINPUT_openssl=linked -DOPENSSL_ROOT_DIR="$WL_DEPS/usr" -DFEATURE_libproxy=OFF -DFEATURE_gssapi=OFF \
 		-DFEATURE_brotli=OFF -DFEATURE_zstd=OFF \
-		-DFEATURE_sql=OFF -DFEATURE_printsupport=OFF -DFEATURE_testlib=OFF \
+		-DFEATURE_sql=ON -DFEATURE_sql_sqlite=ON -DFEATURE_system_sqlite=OFF -DFEATURE_cups=OFF \
 		-DFEATURE_system_zlib=OFF -DFEATURE_system_pcre2=OFF -DFEATURE_system_freetype=OFF \
 		-DFEATURE_system_harfbuzz=OFF -DFEATURE_system_png=OFF -DFEATURE_system_jpeg=OFF \
 		-DFEATURE_system_doubleconversion=OFF -DFEATURE_system_libb2=OFF -DFEATURE_system_md4c=OFF \

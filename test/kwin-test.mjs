@@ -132,7 +132,10 @@ try {
     await sleep(3000);
     if (shots) await page.screenshot({ path: shots + "-typed.png" });
     const at = (px, py) => [Math.round(px * 32767 / (started.width - 1)), Math.round(py * 32767 / (started.height - 1))];
-    const [x, y] = at(Number(shown[5]), Number(shown[6]));
+    // qt-demo reports the button again when KWin resizes the window: use the last report.
+    const reports = [...((await run("cat /tmp/qt.log", 20000)) || "").matchAll(/window shown \d+x\d+, frame margins \d+,\d+, button center (\d+),(\d+)/g)];
+    const last = reports.length ? reports[reports.length - 1] : [null, shown[5], shown[6]];
+    const [x, y] = at(Number(last[1]), Number(last[2]));
     for (let i = 0; i < 5; i++) {
       await input(1, 3, 0, x - 20 + i * 5); await input(1, 3, 1, y); await input(1, 0, 0, 0);
       await sleep(200);

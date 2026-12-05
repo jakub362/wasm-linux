@@ -1,0 +1,20 @@
+# OpenSSL 3.5 (LTS), static: Qt Network's TLS backend (KDE's KIO needs Qt's
+# SSL classes). Plain C (no assembly), no loadable modules or engines
+# (no dlopen here), no async jobs (no makecontext() in musl).
+name=openssl
+version=3.5.10
+kind=lib
+desc="TLS and cryptography library (static)"
+source="https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz|809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+
+build() {
+	./Configure linux-generic32 --prefix=/usr --libdir=lib --openssldir=/etc/ssl \
+		no-shared no-asm no-dso no-module no-engine no-async no-afalgeng no-tests no-docs \
+		no-apps no-secure-memory no-ui-console \
+		CC="$CC" AR="$AR" RANLIB="$RANLIB" CFLAGS="$CFLAGS" || return 1
+	make -j"$WL_JOBS" build_libs
+}
+
+package() {
+	make install_dev DESTDIR="$WL_DEPS"
+}

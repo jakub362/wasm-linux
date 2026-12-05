@@ -121,20 +121,28 @@ public:
 			[](int v) { say(QStringLiteral("slider %1").arg(v)); });
 		resize(560, 400);
 		edit->setFocus();
+		reportTimer.setSingleShot(true);
+		connect(&reportTimer, &QTimer::timeout, this, &Main::report);
 	}
 
 protected:
-	void showEvent(QShowEvent *) override
+	// Where the button is, from the top left of the window's surface
+	// (including the title bar Qt draws): enough for a test to click it.
+	// Reported half a second after the window is shown and again after it's
+	// resized (a compositor can maximize it or add a title bar later).
+	void showEvent(QShowEvent *) override { reportTimer.start(500); }
+	void resizeEvent(QResizeEvent *) override
 	{
-		// Where the button is, from the top left of the window's surface
-		// (including the title bar Qt draws): enough for a test to click it.
-		QTimer::singleShot(500, this, [this] {
-			const QMargins m = windowHandle() ? windowHandle()->frameMargins() : QMargins();
-			const QPoint b = button->mapTo(this, QPoint(button->width() / 2, button->height() / 2));
-			say(QStringLiteral("window shown %1x%2, frame margins %3,%4, button center %5,%6")
-				.arg(width()).arg(height()).arg(m.left()).arg(m.top())
-				.arg(m.left() + b.x()).arg(m.top() + b.y()));
-		});
+		if (isVisible())
+			reportTimer.start(500);
+	}
+	void report()
+	{
+		const QMargins m = windowHandle() ? windowHandle()->frameMargins() : QMargins();
+		const QPoint b = button->mapTo(this, QPoint(button->width() / 2, button->height() / 2));
+		say(QStringLiteral("window shown %1x%2, frame margins %3,%4, button center %5,%6")
+			.arg(width()).arg(height()).arg(m.left()).arg(m.top())
+			.arg(m.left() + b.x()).arg(m.top() + b.y()));
 	}
 
 private:
@@ -142,6 +150,7 @@ private:
 	QLineEdit *edit;
 	Orbit *orbit;
 	int clicks = 0;
+	QTimer reportTimer;
 };
 
 int main(int argc, char **argv)
