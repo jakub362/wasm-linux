@@ -7,5 +7,8 @@ makedepends="extra-cmake-modules kf6-host-tools qtbase wayland wayland-protocols
 source="https://download.kde.org/stable/plasma/6.8.4/kwayland-6.8.4.tar.xz|fa2a755774a1682bfb7f3ace23fbfe277b1295518d6c02a90aca75da2382abab"
 
 build() {
+	# Static: users link KWayland's private dependencies too, so its CMake
+	# package has to find them (Wayland's find module comes from ECM).
+	sed -i 's|^find_dependency(Qt6Gui @QT_MIN_VERSION@)$|&\nfind_dependency(Qt6Concurrent @QT_MIN_VERSION@)\nfind_dependency(Qt6GuiPrivate @QT_MIN_VERSION@)\nfind_dependency(Qt6WaylandClientPrivate @QT_MIN_VERSION@)\nlist(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/../../../share/ECM/find-modules")\nfind_dependency(Wayland COMPONENTS Client)|' KWaylandConfig.cmake.in || return 1
 	wl_kde
 }
