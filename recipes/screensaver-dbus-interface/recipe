@@ -1,0 +1,24 @@
+# The org.freedesktop.ScreenSaver D-Bus interface description and its CMake
+# package (ScreenSaverDBusInterface), as kscreenlocker installs them. Plasma's
+# workspace libraries talk to the screen locker through it; the lock screen
+# itself isn't built.
+name=screensaver-dbus-interface
+version=6.8.4
+kind=lib
+desc="ScreenSaver D-Bus interface description (from kscreenlocker)"
+source="https://download.kde.org/stable/plasma/6.8.4/kscreenlocker-6.8.4.tar.xz|e8fac565c4d97a2805ebb89991f8fc67329bad74f4999cb3c722fe5848875393"
+
+build() {
+	:
+}
+
+package() {
+	local dir="$WL_DEPS/usr/share/dbus-1/interfaces" cm="$WL_DEPS/usr/lib/cmake/ScreenSaverDBusInterface"
+	mkdir -p "$dir" "$cm" || return 1
+	cp dbus/org.freedesktop.ScreenSaver.xml "$dir/kf6_org.freedesktop.ScreenSaver.xml" || return 1
+	cat > "$cm/ScreenSaverDBusInterfaceConfig.cmake" <<'CM'
+get_filename_component(_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(SCREENSAVER_DBUS_INTERFACE "${_prefix}/share/dbus-1/interfaces/kf6_org.freedesktop.ScreenSaver.xml")
+CM
+	printf 'set(PACKAGE_VERSION "%s")\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n' "$version" > "$cm/ScreenSaverDBusInterfaceConfigVersion.cmake"
+}

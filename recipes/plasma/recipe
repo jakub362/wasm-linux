@@ -1,0 +1,32 @@
+# KDE Plasma's desktop shell as one program: plasmashell (from
+# plasma-workspace's sources, trimmed like recipes/plasma-workspace) with every
+# plugin and QML module Plasma loads at runtime linked in and registered
+# (static-link.sh), plus the Plasma data: the desktop shell package,
+# look-and-feel, containments, applets, wallpapers and the Plasma theme.
+# startplasma runs it inside KWin on the Screen tab.
+name=plasma
+version=6.8.4
+mode=native
+desc="KDE Plasma desktop (plasmashell in KWin); run: startplasma"
+depends="kwin"
+makedepends="plasma-workspace plasma-desktop qt5compat kcoreaddons kio"
+source="https://download.kde.org/stable/plasma/6.8.4/plasma-workspace-6.8.4.tar.xz|3e2038802b7317ffdd11d43282e92447dd8586bb564561b95e3273879d27f918"
+
+build() {
+	python3 -I "$recipedir/../plasma-workspace/slim.py" || return 1
+	python3 -I "$recipedir/shell-only.py" || return 1
+	sh "$recipedir/static-link.sh" "$PWD/_static" || return 1
+	wl_kde_build -DWITH_X11=OFF -DWITH_X11_SESSION=OFF -DBUILD_GEOTIMEZONED=OFF -DBUILD_CAMERAINDICATOR=OFF \
+		-DGLIBC_LOCALE=OFF -DGLIBC_LOCALE_GEN=OFF -DWL_STATIC_DIR="$PWD/_static"
+}
+
+package() {
+	install -Dm755 _build/bin/plasmashell "$pkgdir/usr/bin/plasmashell" || return 1
+	install -Dm755 "$recipedir/startplasma" "$pkgdir/usr/bin/startplasma" || return 1
+	# Function names are most of the binary; WL_KEEP_NAMES=1 keeps them for stack traces.
+	[ "${WL_KEEP_NAMES:-0}" = 1 ] || "$REAL_LLVM/llvm-objcopy" --remove-section=name "$pkgdir/usr/bin/plasmashell"
+	# Plasma's packages and theme (QML, SVG, metadata), as installed by the libraries.
+	mkdir -p "$pkgdir/usr/share" && cp -r "$WL_DEPS/usr/share/plasma" "$pkgdir/usr/share/" || return 1
+	[ -d "$WL_DEPS/usr/share/knotifications6" ] && cp -r "$WL_DEPS/usr/share/knotifications6" "$pkgdir/usr/share/"
+	true
+}

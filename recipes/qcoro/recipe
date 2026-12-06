@@ -1,0 +1,15 @@
+# QCoro: C++20 coroutines for Qt (plasma-workspace uses it). Static.
+# Source: Debian's copy of the release tarball (same checksum as the .dsc).
+name=qcoro
+version=0.13.0
+kind=lib
+desc="C++ coroutines for Qt"
+makedepends="qtbase qtdeclarative"
+source="https://deb.debian.org/debian/pool/main/q/qcoro/qcoro_0.13.0.orig.tar.gz|4bff7513c5c8e301b66308df05795043b1792ed16381a484e5c990171b8ff19e"
+
+build() {
+	wl_cmake -DUSE_QT_VERSION=6 -DBUILD_TESTING=OFF -DQCORO_BUILD_EXAMPLES=OFF \
+		-DQCORO_WITH_QTWEBSOCKETS=OFF -DQCORO_WITH_QTDBUS=ON -DQCORO_WITH_QML=ON -DQCORO_WITH_QTQUICK=ON \
+		|| return 1
+	wl_cmake_install
+}

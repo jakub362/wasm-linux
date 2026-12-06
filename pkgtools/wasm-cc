@@ -19,6 +19,23 @@ export REAL_LLVM
 
 here="$(cd "$(dirname "$0")" && pwd)"
 
+# Response files (@file, CMake uses them for long link lines) are expanded
+# first, so the filtering below sees their arguments too.
+for a in "$@"; do
+	shift
+	case "$a" in
+		@*)
+			if [ -f "${a#@}" ]; then
+				rsp=$(mktemp) || exit 1
+				xargs printf '%s\n' < "${a#@}" > "$rsp" || exit 1
+				while IFS= read -r r; do set -- "$@" "$r"; done < "$rsp"
+				rm -f "$rsp"
+				continue
+			fi ;;
+	esac
+	set -- "$@" "$a"
+done
+
 # wasm-ld has no --start-group/--end-group (meson adds them for static
 # libraries) and doesn't need them: it searches archives the way ld.lld does.
 # Nor --version-script.

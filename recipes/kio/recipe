@@ -1,0 +1,14 @@
+# KDE network-transparent file access. Static; built with wl_kde (pkg-build).
+name=kio
+version=6.32.0
+kind=lib
+desc="KDE network-transparent file access"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kconfig kcoreaddons ki18n kservice solid kcrash kwindowsystem kbookmarks kcolorscheme kcompletion kguiaddons kiconthemes kitemviews kjobwidgets kwidgetsaddons kdbusaddons libmount"
+source="https://download.kde.org/stable/frameworks/6.32/kio-6.32.0.tar.xz|d16d302a3db7a140703082f0a9a7c7127a5bff795c497f2ae7f8cbb53b100b59"
+
+build() {
+	# The trash and remote: notifiers are kded modules (loadable, and there's
+	# no kded daemon here).
+	sed -i '/add_subdirectory( *kdedmodule *)/d' src/kioworkers/trash/CMakeLists.txt src/kioworkers/remote/CMakeLists.txt || return 1
+	wl_kde -DWITH_X11=OFF -DUSE_FTPD_WSGIDAV_UNITTEST=OFF
+}

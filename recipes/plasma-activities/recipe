@@ -1,0 +1,11 @@
+# KDE Plasma activities (client library). Static; built with wl_kde (pkg-build).
+name=plasma-activities
+version=6.8.4
+kind=lib
+desc="KDE Plasma activities (client library)"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative"
+source="https://download.kde.org/stable/plasma/6.8.4/plasma-activities-6.8.4.tar.xz|95b6b1c64b0d4f4d0af56bffacf65477620d1320bc6ff2af8c41af93e71e5c01"
+
+build() {
+	wl_kde
+}

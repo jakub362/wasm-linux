@@ -1,0 +1,18 @@
+# KDE Plasma framework: applets, containments, Plasma QML components. Static; built with wl_kde (pkg-build).
+# What Plasma's shell and applets are made of (libplasma, PlasmaQuick and the
+# org.kde.plasma.* QML modules), plus the default Plasma theme.
+name=libplasma
+version=6.8.4
+kind=lib
+desc="KDE Plasma framework: applets, containments, Plasma QML components"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative qtsvg kconfig kcoreaddons kglobalaccel kguiaddons ki18n kiconthemes kio kwindowsystem knotifications kpackage kirigami ksvg kcolorscheme kdbusaddons plasma-activities plasma-wayland-protocols wayland wayland-protocols"
+source="https://download.kde.org/stable/plasma/6.8.4/libplasma-6.8.4.tar.xz|2d935997e8475a825b7e47f48dfe47eee82e097c56f28e970951d46eb3e96254"
+
+build() {
+	# An unused include of an X11-only KWindowSystem header (built without X11).
+	sed -i '/^#include <KWindowInfo>$/d' src/plasmaquick/dialog.cpp || return 1
+	# The package structure plugins share a static helper library; installed
+	# so a program that links the plugins in finds it too.
+	sed -i 's/^add_library(plasma_packagestructure_static STATIC packages.cpp)$/&\ninstall(TARGETS plasma_packagestructure_static DESTINATION ${KDE_INSTALL_LIBDIR})/' src/plasma/packagestructure/CMakeLists.txt || return 1
+	wl_kde
+}

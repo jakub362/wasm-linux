@@ -1,0 +1,11 @@
+# KDE SVG themes for QML. Static; built with wl_kde (pkg-build).
+name=ksvg
+version=6.32.0
+kind=lib
+desc="KDE SVG themes for QML"
+makedepends="extra-cmake-modules kf6-host-tools qtbase karchive kconfig kcolorscheme kcoreaddons kguiaddons kirigami qtsvg qtdeclarative"
+source="https://download.kde.org/stable/frameworks/6.32/ksvg-6.32.0.tar.xz|8299498d46373a84811d29415f9e5a115f491bd7b5fa11c1648fc36ca9374ad6"
+
+build() {
+	wl_kde
+}

@@ -1,0 +1,11 @@
+# KDE's Qt Wayland client library for Plasma protocols. Static; built with wl_kde (pkg-build).
+name=kwayland
+version=6.8.4
+kind=lib
+desc="KDE's Qt Wayland client library for Plasma protocols"
+makedepends="extra-cmake-modules kf6-host-tools qtbase wayland wayland-protocols plasma-wayland-protocols"
+source="https://download.kde.org/stable/plasma/6.8.4/kwayland-6.8.4.tar.xz|fa2a755774a1682bfb7f3ace23fbfe277b1295518d6c02a90aca75da2382abab"
+
+build() {
+	wl_kde
+}

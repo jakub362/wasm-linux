@@ -1,0 +1,11 @@
+# KDE status notifier (tray) items. Static; built with wl_kde (pkg-build).
+name=kstatusnotifieritem
+version=6.32.0
+kind=lib
+desc="KDE status notifier (tray) items"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kwindowsystem"
+source="https://download.kde.org/stable/frameworks/6.32/kstatusnotifieritem-6.32.0.tar.xz|46c9ebf7d5319a2bde9123427edb277b871740f4f79f65e79a382dde7e1891d9"
+
+build() {
+	wl_kde -DWITHOUT_X11=ON
+}

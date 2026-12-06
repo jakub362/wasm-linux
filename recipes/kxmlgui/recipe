@@ -1,0 +1,11 @@
+# KDE XML-described menus and toolbars. Static; built with wl_kde (pkg-build).
+name=kxmlgui
+version=6.32.0
+kind=lib
+desc="KDE XML-described menus and toolbars"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kglobalaccel kcoreaddons kitemviews kconfig kconfigwidgets kguiaddons ki18n kiconthemes kwidgetsaddons"
+source="https://download.kde.org/stable/frameworks/6.32/kxmlgui-6.32.0.tar.xz|3b9be65d4f30e372bc9b77321da5a31dec9fe997a946a6a8a03b64377856ab38"
+
+build() {
+	wl_kde
+}

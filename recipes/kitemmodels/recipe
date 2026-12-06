@@ -1,0 +1,11 @@
+# KDE item models (incl. their QML module). Static; built with wl_kde (pkg-build).
+name=kitemmodels
+version=6.32.0
+kind=lib
+desc="KDE item models (incl. their QML module)"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative"
+source="https://download.kde.org/stable/frameworks/6.32/kitemmodels-6.32.0.tar.xz|3a280dbdfc0733ffc9607897109b70b57af89c81dfca534ab92efb948eab3179"
+
+build() {
+	wl_kde
+}

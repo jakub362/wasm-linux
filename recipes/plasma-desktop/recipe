@@ -1,0 +1,14 @@
+# Plasma's desktop, trimmed (slim.py): the desktop shell package
+# (org.kde.plasma.desktop), layout templates, the desktop and panel
+# containments, the panel toolbox, show-desktop and minimize-all. Static.
+name=plasma-desktop
+version=6.8.4
+kind=lib
+desc="KDE Plasma desktop: shell package, desktop and panel"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative qtsvg qtshadertools qt5compat kconfig kcoreaddons kcrash kdbusaddons kglobalaccel kguiaddons ki18n kiconthemes kio knotifications kpackage kcodecs ksvg kwidgetsaddons kxmlgui kirigami libplasma plasma-activities plasma-workspace xkbcommon"
+source="https://download.kde.org/stable/plasma/6.8.4/plasma-desktop-6.8.4.tar.xz|b97fd9e0d7dc188b3f1f52bc09ac2896d07c0f69dfe445789fae29ffce83b910"
+
+build() {
+	python3 -I "$recipedir/slim.py" || return 1
+	wl_kde -DBUILD_KCM_TABLET=OFF -DINSTALL_SDDM_THEME=OFF -DBUILD_DOC=OFF
+}

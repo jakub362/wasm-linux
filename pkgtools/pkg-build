@@ -190,10 +190,16 @@ wl_qt_module() {
 # wl_kde_build configures and builds; wl_kde also installs into $WL_DEPS (libraries).
 wl_kde_build() {
 	rm -rf po poqm
+	# Everything is static here (wasm-ld can't make shared libraries): plugins
+	# and libraries that insist on SHARED or MODULE become static libraries.
+	# A program that wants such a plugin links it in and registers it.
+	find . -name CMakeLists.txt -o -name '*.cmake' | xargs sed -i -E \
+		's/add_library\(([[:space:]]*[A-Za-z0-9_.${}+-]+)[[:space:]]+(SHARED|MODULE)([[:space:])])/add_library(\1 STATIC\3/' || return 1
 	wl_cmake -DQT_HOST_PATH="$WL_HOST/qt6" -DKF6_HOST_TOOLING="$WL_HOST/kf6/lib/cmake" \
 		-DBUILD_TESTING=OFF -DBUILD_QCH=OFF \
 		-DBUILD_PYTHON_BINDINGS=OFF -DBUILD_DESIGNERPLUGIN=OFF -DBUILD_EXAMPLES=OFF \
 		-DKDE_INSTALL_USE_QT_SYS_PATHS=OFF -DKDE_INSTALL_QTPLUGINDIR=plugins -DKDE_INSTALL_QMLDIR=qml \
+		-DCMAKE_PROJECT_INCLUDE="$WL_HOME/pkgtools/kde-static.cmake" \
 		-DCMAKE_DISABLE_FIND_PACKAGE_KF6DocTools=ON \
 		-DZLIB_INCLUDE_DIR="$WL_DEPS/usr/include/zlib" -DZLIB_LIBRARY="$WL_DEPS/usr/lib/libz.a" "$@"
 }

@@ -1,0 +1,11 @@
+# KDE QML extras (KQuickControls, calendar events). Static; built with wl_kde (pkg-build).
+name=kdeclarative
+version=6.32.0
+kind=lib
+desc="KDE QML extras (KQuickControls, calendar events)"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative ki18n kconfig kguiaddons kglobalaccel kwidgetsaddons"
+source="https://download.kde.org/stable/frameworks/6.32/kdeclarative-6.32.0.tar.xz|9e187056b3e1d49ecde29b30e4a4f5f2633639b622dd596369eac86c45c7f167"
+
+build() {
+	wl_kde
+}

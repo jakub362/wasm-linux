@@ -1,0 +1,12 @@
+# Qt 5 Compatibility module for Wasm Linux (static): mainly the
+# Qt5Compat.GraphicalEffects QML module, which Plasma's QML still uses.
+name=qt5compat
+version=6.12.1
+kind=lib
+desc="Qt 6 Qt5Compat module (static)"
+makedepends="qtbase qtdeclarative qtshadertools qtsvg"
+source="https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qt5compat-everywhere-src-6.12.1.tar.xz|32f47f68de1299d48faf02858be66fd708ee1273b1579e4fad474e7e728318b5"
+
+build() {
+	wl_qt_module
+}

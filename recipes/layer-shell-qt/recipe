@@ -1,0 +1,18 @@
+# Qt client for the Wayland layer-shell protocol (panels, wallpapers). Static; built with wl_kde (pkg-build).
+name=layer-shell-qt
+version=6.8.4
+kind=lib
+desc="Qt client for the Wayland layer-shell protocol (panels, wallpapers)"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative wayland wayland-protocols"
+source="https://download.kde.org/stable/plasma/6.8.4/layer-shell-qt-6.8.4.tar.xz|56a82dfa65ac139561bc27c68768746ba4ad521eb85112b3c41308bf301c9130"
+
+build() {
+	# The shell-integration plugin is only the old way in (by environment
+	# variable): LayerShellQt::Window sets the integration up itself. A static
+	# library, since nothing loads plugins here.
+	sed -i 's/add_library(layer-shell SHARED /add_library(layer-shell STATIC /' src/CMakeLists.txt || return 1
+	# Static: users link LayerShellQt's private dependencies too, so its CMake
+	# package has to find them.
+	sed -i 's/^find_dependency(Qt6Gui "@QT_MIN_VERSION@")$/&\nfind_dependency(Qt6WaylandClientPrivate "@QT_MIN_VERSION@")\nfind_dependency(Wayland COMPONENTS Client)\nfind_dependency(PkgConfig)\npkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)/' LayerShellQtConfig.cmake.in || return 1
+	wl_kde
+}

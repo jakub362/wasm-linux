@@ -1,0 +1,63 @@
+"""Trim plasma-workspace to the Plasma shell and what it needs.
+
+Run in the source tree. Keeps libkworkspace, the shell's QML components,
+plasmashell, plasma-windowed, the look-and-feel package and the plain color
+wallpaper; leaves out the KCMs, runners, applets, session management,
+lock screen, Xwayland bits and the rest (and the frameworks only they need).
+"""
+import re
+
+
+def edit(path, pairs):
+    with open(path) as f:
+        s = f.read()
+    for old, new in pairs:
+        if isinstance(old, re.Pattern):
+            s, n = old.subn(new, s)
+        else:
+            n = s.count(old)
+            s = s.replace(old, new)
+        if n == 0:
+            raise SystemExit(f"{path}: no match for {old!r}")
+    with open(path, "w") as f:
+        f.write(s)
+
+
+KEEP = ["libkworkspace", "components", "shell", "plasma-windowed", "lookandfeel", "wallpapers"]
+
+edit("CMakeLists.txt", [
+    # No Qt Location/Positioning here (only the weather and night light parts use them).
+    ("Concurrent DBus Location Network Positioning Quick QuickWidgets",
+     "Concurrent DBus Network Quick QuickWidgets"),
+    (re.compile(r"find_package\(KF6 \$\{KF6_MIN_VERSION\} REQUIRED COMPONENTS.*?OPTIONAL_COMPONENTS DocTools\)", re.S),
+     "find_package(KF6 ${KF6_MIN_VERSION} REQUIRED COMPONENTS\n"
+     "                    Archive Config CoreAddons Crash DBusAddons Declarative GlobalAccel GuiAddons\n"
+     "                    I18n IconThemes IdleTime ItemModels KIO Notifications Package Service Solid\n"
+     "                    StatusNotifierItem Svg WidgetsAddons WindowSystem XmlGui ColorScheme)"),
+    ("find_package(PlasmaActivitiesStats ${PROJECT_DEP_VERSION} REQUIRED)",
+     "find_package(PlasmaActivitiesStats ${PROJECT_DEP_VERSION})"),
+    ("find_package(KWinDBusInterface CONFIG REQUIRED)", "find_package(KWinDBusInterface CONFIG)"),
+    ("find_package(KNightTime ${PROJECT_DEP_VERSION} CONFIG REQUIRED)", "find_package(KNightTime ${PROJECT_DEP_VERSION} CONFIG)"),
+    ("find_package(Union ${PROJECT_DEP_VERSION} CONFIG REQUIRED)", "find_package(Union ${PROJECT_DEP_VERSION} CONFIG)"),
+    # Only the kept subdirectories.
+    (re.compile(r"\nadd_subdirectory\(login-sessions\).*\Z", re.S),
+     "\n" + "".join(f"add_subdirectory({d})\n" for d in KEEP)),
+])
+
+# Static: libkworkspace's QML module objects (resources, plugin init) have to
+# go into its CMake export set too.
+edit("libkworkspace/CMakeLists.txt", [("ecm_finalize_qml_module(kworkspace)",
+                                       "ecm_finalize_qml_module(kworkspace EXPORT libkworkspaceLibraryTargets)")])
+
+# The widget explorer ("Add Widgets") needs KNewStuff and KTextWidgets; the
+# keyboard layout switcher needs KWin's D-Bus interfaces.
+edit("components/CMakeLists.txt", [("add_subdirectory(shellprivate)\n", ""), ("add_subdirectory(keyboardlayout)\n", "")])
+
+# The image wallpaper needs KNightTime and the task manager library.
+edit("wallpapers/CMakeLists.txt", [("add_subdirectory(image)\n", "")])
+
+# Unused includes from Qt's OpenGL module (Qt here is built without it).
+edit("shell/desktopview.cpp", [("#include <QOpenGLShaderProgram>\n", "")])
+edit("shell/panelview.cpp", [("#include <QOpenGLContext>\n#include <QOpenGLFunctions>\n", "")])
+# Unused include of an X11-only KWindowSystem header (KWindowSystem is built without X11).
+edit("shell/desktopview.cpp", [("#include <KStartupInfo>\n", "")])

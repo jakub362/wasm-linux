@@ -1,0 +1,15 @@
+# Plasma's workspace, trimmed to the shell (slim.py): libkworkspace, the
+# shell's QML components, plasmashell, plasma-windowed, the Breeze
+# look-and-feel package and the color wallpaper. Static.
+name=plasma-workspace
+version=6.8.4
+kind=lib
+desc="KDE Plasma workspace: the Plasma shell"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative qtsvg qtshadertools qcoro karchive kconfig kcoreaddons kcrash kdbusaddons kdeclarative kglobalaccel kguiaddons ki18n kiconthemes kidletime kitemmodels kio knotifications kpackage kservice solid kstatusnotifieritem ksvg kwidgetsaddons kwindowsystem kxmlgui kcolorscheme kirigami libplasma plasma-activities kwayland libkscreen layer-shell-qt plasma-wayland-protocols wayland libudev-zero screensaver-dbus-interface"
+source="https://download.kde.org/stable/plasma/6.8.4/plasma-workspace-6.8.4.tar.xz|3e2038802b7317ffdd11d43282e92447dd8586bb564561b95e3273879d27f918"
+
+build() {
+	python3 -I "$recipedir/slim.py" || return 1
+	wl_kde -DWITH_X11=OFF -DWITH_X11_SESSION=OFF -DBUILD_GEOTIMEZONED=OFF -DBUILD_CAMERAINDICATOR=OFF \
+		-DGLIBC_LOCALE=OFF -DGLIBC_LOCALE_GEN=OFF
+}

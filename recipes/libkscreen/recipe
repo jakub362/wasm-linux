@@ -1,0 +1,15 @@
+# KDE screen management (outputs, modes, scaling; Plasma's shell uses it).
+# Static; built with wl_kde (pkg-build). The Wayland backend is built in.
+name=libkscreen
+version=6.8.4
+kind=lib
+desc="KDE screen management library"
+makedepends="extra-cmake-modules kf6-host-tools qtbase wayland plasma-wayland-protocols"
+source="https://download.kde.org/stable/plasma/6.8.4/libkscreen-6.8.4.tar.xz|e30322e2260f2d261aac6e52ed2178a6d252e193aa644f94d68819e3ba46e613"
+
+build() {
+	# Both libraries insist on being shared.
+	sed -i 's/add_library(KF6Screen SHARED /add_library(KF6Screen /' src/CMakeLists.txt || return 1
+	sed -i 's/add_library(KF6ScreenDpms SHARED)/add_library(KF6ScreenDpms)/' src/libdpms/CMakeLists.txt || return 1
+	wl_kde
+}
