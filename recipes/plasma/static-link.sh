@@ -91,10 +91,11 @@ for d in "$usr/share/plasma" "$usr/qml/org/kde"; do
 	[ -d "$d" ] && roots="$roots -rootPath $d"
 done
 "$WL_HOST/qt6/libexec/qmlimportscanner" $roots -importPath "$usr/qml" > "$out/qml-imports.json"
-python3 -I - "$out/qml-imports.json" "$usr" "$link" <<'PY'
+python3 -I - "$out/qml-imports.json" "$usr" "$link" "$cpp" <<'PY'
 import json, os, sys
-imports, usr, link = sys.argv[1], sys.argv[2], sys.argv[3]
+imports, usr, link, cpp = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 seen, files = set(), []
+imported = set(__import__("re").findall(r"Q_IMPORT_PLUGIN\((\w+)\)", open(cpp).read()))
 for imp in json.load(open(imports)):
     path, plugin = imp.get("path"), imp.get("plugin")
     if not path or not plugin or path in seen:
@@ -118,6 +119,25 @@ for imp in json.load(open(imports)):
     if not objs:
         print(f"static-link: no init/resource objects for QML plugin {plugin} ({path}/objects-Release)", file=sys.stderr)
     files += sorted(objs) + [archive]
+    # Register the plugin explicitly: the init objects that normally do
+    # Q_IMPORT_PLUGIN live in the module's build dir (objects-Release),
+    # which is not installed into staging, so without this the archive is
+    # linked but --gc-sections drops its registration and QML reports
+    # plugin "<name>" not found (corebindingsplugin, 2026-12-07).
+    classname = None
+    try:
+        for line in open(os.path.join(path, "qmldir")):
+            if line.startswith("classname "):
+                classname = line.split()[1]
+                break
+    except OSError:
+        pass
+    if classname and classname not in imported:
+        imported.add(classname)
+        with open(cpp, "a") as f:
+            f.write(f"Q_IMPORT_PLUGIN({classname})\n")
+    else:
+        print(f"static-link: no classname in {path}/qmldir for {plugin}", file=sys.stderr)
 with open(link, "a") as f:
     f.write("".join(p + "\n" for p in files))
 print(f"static-link: {len(seen)} QML modules", file=sys.stderr)
