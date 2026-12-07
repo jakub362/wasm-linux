@@ -2,12 +2,14 @@
 # startplasma: KDE Plasma on the Screen tab. KWin takes over the screen
 # (startkwin: session D-Bus, DRM, libinput) and runs plasmashell in it: the
 # desktop and the panel. Its log is /tmp/plasmashell.log.
-export XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
-# Pure-QML modules (org.kde.plasma.components, ...) ship as files in /usr/qml;
-# C++ QML plugins are linked into plasmashell.
-export QML_IMPORT_PATH="/usr/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
-export QML2_IMPORT_PATH="$QML_IMPORT_PATH"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
-exec startkwin "plasmashell --no-respawn > /tmp/plasmashell.log 2>&1"
+# The KDE session variables go to plasmashell only, inside the command
+# startkwin runs: kwin_wayland must not inherit them. With
+# KDE_FULL_SESSION + KDE_SESSION_VERSION in its environment KWin dies at
+# startup with a Wasm "function signature mismatch" before accepting
+# clients; without them it starts normally (bisected 2026-12-07).
+# Pure-QML modules (org.kde.plasma.components, ...) ship as files in
+# /usr/qml; C++ QML plugins are linked into plasmashell.
+exec startkwin "XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 QML_IMPORT_PATH=/usr/qml QML2_IMPORT_PATH=/usr/qml plasmashell --no-respawn > /tmp/plasmashell.log 2>&1"
