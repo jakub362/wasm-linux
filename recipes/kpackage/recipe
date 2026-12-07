@@ -9,5 +9,39 @@ source="https://download.kde.org/stable/frameworks/6.32/kpackage-6.32.0.tar.xz|f
 build() {
 	# Its static build installs a target that no longer exists.
 	sed -i '/kpackage_common_STATIC/d' src/kpackage/CMakeLists.txt
+	# Look the package structure up through findPlugins() first: that is the
+	# path that consults statically registered plugins. The guessed-path
+	# probe it replaces only ever tries QPluginLoader on a file, which in a
+	# static build just logs "Cannot load ... into a statically linked Qt
+	# library" for every Plasma/Shell and Plasma/LookAndFeel lookup.
+	python3 -I - <<'PY' || return 1
+p = "src/kpackage/private/utils.h"
+s = open(p).read()
+old = """    const QString guessedPath = QStringLiteral("kf6/packagestructure/") + QString(packageFormat).toLower().replace(QLatin1Char('/'), QLatin1Char('_'));
+    KPluginMetaData guessedData(guessedPath);
+    if (guessedData.isValid() && readKPackageType(guessedData) == packageFormat) {
+        return guessedData;
+    }
+    qCDebug(KPACKAGE_LOG) << "Could not find package structure for" << packageFormat << "by plugin path. The guessed path was" << guessedPath;
+
+    const QList<KPluginMetaData> plugins =
+        KPluginMetaData::findPlugins(QStringLiteral("kf6/packagestructure"), [packageFormat](const KPluginMetaData &metaData) {
+            return readKPackageType(metaData) == packageFormat;
+        });
+    return plugins.isEmpty() ? KPluginMetaData() : plugins.first();
+"""
+new = """    const QList<KPluginMetaData> plugins =
+        KPluginMetaData::findPlugins(QStringLiteral("kf6/packagestructure"), [packageFormat](const KPluginMetaData &metaData) {
+            return readKPackageType(metaData) == packageFormat;
+        });
+    if (plugins.isEmpty()) {
+        qCDebug(KPACKAGE_LOG) << "Could not find package structure for" << packageFormat;
+        return KPluginMetaData();
+    }
+    return plugins.first();
+"""
+assert s.count(old) == 1, "structureForKPackageType changed"
+open(p, "w").write(s.replace(old, new))
+PY
 	wl_kde
 }

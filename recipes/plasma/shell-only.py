@@ -23,6 +23,21 @@ edit("CMakeLists.txt", [
      "\nfind_package(LibKWorkspace ${PROJECT_DEP_VERSION} CONFIG REQUIRED)\nadd_subdirectory(shell)\n"),
 ])
 
+# Register the linked-in plugins explicitly (static-link.sh): an unreferenced
+# static initializer can be dropped by --gc-sections, and then KPackage finds
+# no Plasma/Shell structure and the shell never loads. And with no
+# kactivitymanagerd here (plasma-activities is the client library only), tell
+# ShellCorona not to abort the shell load waiting for it, as upstream's own
+# autotests do.
+edit("shell/main.cpp", [
+    ("int main(int argc, char *argv[])\n{",
+     "extern void wlRegisterStaticPlugins();\n\nint main(int argc, char *argv[])\n{"),
+    ("    QApplication app(argc, argv);\n",
+     "    QApplication app(argc, argv);\n"
+     "    wlRegisterStaticPlugins();\n"
+     "    app.setProperty(\"org.kde.KActivities.core.disableAutostart\", true);\n"),
+])
+
 # The package structure plugins are installed by plasma-workspace already
 # (and get linked in from there).
 edit("shell/CMakeLists.txt", [

@@ -27,6 +27,12 @@ package() {
 	[ "${WL_KEEP_NAMES:-0}" = 1 ] || "$REAL_LLVM/llvm-objcopy" --remove-section=name "$pkgdir/usr/bin/plasmashell"
 	# Plasma's packages and theme (QML, SVG, metadata), as installed by the libraries.
 	mkdir -p "$pkgdir/usr/share" && cp -r "$WL_DEPS/usr/share/plasma" "$pkgdir/usr/share/" || return 1
+	# The QML modules too: org.kde.plasma.components and friends are pure-QML
+	# (NO_PLUGIN) modules, so there is no archive to link in for them; the
+	# shell QML imports them from files (startplasma sets QML_IMPORT_PATH).
+	# Only org/kde: the Qt modules are linked in, and their qmldir files
+	# would point at plugin libraries that don't exist here.
+	mkdir -p "$pkgdir/usr/qml/org" && cp -r "$WL_DEPS/usr/qml/org/kde" "$pkgdir/usr/qml/org/" || return 1
 	[ -d "$WL_DEPS/usr/share/knotifications6" ] && cp -r "$WL_DEPS/usr/share/knotifications6" "$pkgdir/usr/share/"
 	true
 }
