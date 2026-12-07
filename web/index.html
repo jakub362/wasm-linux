@@ -81,6 +81,9 @@
     const variant = "wasm32_nommu";
     const statusText = document.getElementById("status-text");
     const dot = document.getElementById("dot");
+    // Phones (WebKit: every browser on iPhone/iPad) get fewer CPU threads.
+    const phoneMode = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     const setStatus = (text, state) => {
       statusText.textContent = text;
       dot.className = state || "";
@@ -99,9 +102,11 @@
       term.focus();
 
       // Runtime chatter (CPU start/stop) goes to the browser console, everything else to the terminal.
+      const debugBoot = phoneMode || /[?&]debug\b/.test(location.search);
       const log = (text) => {
         window.wlTest.log += text + "\n";  // runtime messages (e.g. "Wasm crash: ...") for tests
-        if (/^(Starting cpu|\[Main\])/.test(text)) { console.debug(text); return; }
+        // On iPhone/iPad (WebKit) and with ?debug, CPU start-up is shown too: there's no console to look at.
+        if (/^(Starting cpu|\[Main\])/.test(text) && !debugBoot) { console.debug(text); return; }
         term.write(("\x1B[2m" + text + "\x1B[0m\n").replaceAll("\n", "\r\n"));
       };
       const console_write = (data) => {
@@ -390,9 +395,9 @@
 
         // Every process/thread gets a CPU (a browser thread) of its own while there are free ones; past
         // wasm_user_cpus they share. Starting a CPU costs a few browser threads, so scale with the device.
-        const userCpus = Math.min(48, Math.max(8, 2 * (navigator.hardwareConcurrency || 4)));
+        const userCpus = phoneMode ? 4 : Math.min(48, Math.max(8, 2 * (navigator.hardwareConcurrency || 4)));
         const boot_cmdline =
-          "maxcpus=3 nohz_full=0,2-63 rcu_nocbs=0,2-63 root=/dev/ram0 rootfstype=ramfs init=/init console=hvc console=ttyS0" +
+          (phoneMode ? "maxcpus=2" : "maxcpus=3") + " nohz_full=0,2-63 rcu_nocbs=0,2-63 root=/dev/ram0 rootfstype=ramfs init=/init console=hvc console=ttyS0" +
           " wasm_user_cpus=" + userCpus;
 
         setStatus("Booting...");

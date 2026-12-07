@@ -244,6 +244,7 @@ const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, co
     const last_task = new Uint32Array(new SharedArrayBuffer(4));
 
     worker.onerror = (error) => {
+      log("Worker error in " + name + ": " + error.message + " (" + error.filename + ":" + error.lineno + ")");
       throw error;
     };
 

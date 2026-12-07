@@ -638,4 +638,11 @@
   self.onmessageerror = (error) => {
     throw error;
   };
+
+  // A failure while a CPU starts (e.g. instantiating vmlinux) is a rejected promise, which never reaches the main
+  // thread's worker.onerror: report it, so it shows up in the terminal.
+  self.addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason;
+    self.postMessage({ method: "log", message: "Worker " + self.name + ": " + ((reason && reason.stack) || reason) });
+  });
 })(console);
