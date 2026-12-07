@@ -78,6 +78,24 @@ jobs:
         id: packages
         run: ./build.sh packages
 
+      # The full log needs a GitHub login; annotations don't. Put the tail of
+      # each failing recipe's build log in one, so the cause is visible on
+      # the run page (and through the public API) without signing in.
+      - name: Show package build failures
+        if: failure() && steps.packages.outcome == 'failure'
+        run: |
+          python3 - <<'PY'
+          import glob, re
+          for log in sorted(glob.glob("out/work/*/build.log")):
+              text = open(log, errors="replace").read()
+              if not re.search(r"(?im)(error:|FAILED|static-link:|build\(\) failed|package\(\) failed)", text):
+                  continue
+              tail = "\n".join(text.splitlines()[-25:])
+              msg = f"{log}:\n{tail}"[-3500:]
+              esc = msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=Package build failure::{esc}")
+          PY
+
       # Saved after a failed build too: the libraries that did build are kept.
       - name: Save built libraries
         if: always() && steps.packages.outcome != 'skipped'

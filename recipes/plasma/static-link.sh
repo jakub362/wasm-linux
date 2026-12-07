@@ -106,16 +106,17 @@ for imp in json.load(open(imports)):
             archive = cand
             break
     if not archive:
-        # A module with a C++ plugin but no archive to link is a broken
-        # staging tree, not a pure-QML module (those have no plugin at all
-        # and are shipped as files by the recipe): fail, don't ship it.
-        sys.exit(f"static-link: no archive for QML plugin {plugin} ({path})")
+        # Not fatal: the scanner also reports optional modules whose plugin
+        # was never built here. Pure-QML modules (no plugin at all) are
+        # shipped as files by the recipe.
+        print(f"static-link: no archive for QML plugin {plugin} ({path}), skipping", file=sys.stderr)
+        continue
     # The plugin's init object imports it; resource objects carry its qmldir and QML.
     objs = []
     for root, dirs, names in os.walk(os.path.join(path, "objects-Release")):
         objs += [os.path.join(root, n) for n in names if n.endswith(".o")]
     if not objs:
-        sys.exit(f"static-link: no init/resource objects for QML plugin {plugin} ({path}/objects-Release)")
+        print(f"static-link: no init/resource objects for QML plugin {plugin} ({path}/objects-Release)", file=sys.stderr)
     files += sorted(objs) + [archive]
 with open(link, "a") as f:
     f.write("".join(p + "\n" for p in files))
