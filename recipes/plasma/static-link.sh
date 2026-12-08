@@ -91,9 +91,9 @@ for d in "$usr/share/plasma" "$usr/qml/org/kde"; do
 	[ -d "$d" ] && roots="$roots -rootPath $d"
 done
 "$WL_HOST/qt6/libexec/qmlimportscanner" $roots -importPath "$usr/qml" > "$out/qml-imports.json"
-python3 -I - "$out/qml-imports.json" "$usr" "$link" "$cpp" <<'PY'
-import json, os, sys
-imports, usr, link, cpp = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+python3 -I - "$out/qml-imports.json" "$usr" "$link" "$cpp" "$nm" <<'PY'
+import json, os, re, subprocess, sys
+imports, usr, link, cpp, nm = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 seen, files = set(), []
 imported = set(__import__("re").findall(r"Q_IMPORT_PLUGIN\((\w+)\)", open(cpp).read()))
 for imp in json.load(open(imports)):
@@ -124,31 +124,34 @@ for imp in json.load(open(imports)):
     # which is not installed into staging, so without this the archive is
     # linked but --gc-sections drops its registration and QML reports
     # plugin "<name>" not found (corebindingsplugin, 2026-12-07).
-    classname = None
-    try:
-        for line in open(os.path.join(path, "qmldir")):
-            if line.startswith("classname "):
-                classname = line.split()[1]
-                break
-    except OSError:
-        pass
-    if classname and classname not in imported:
-        imported.add(classname)
-        with open(cpp, "a") as f:
-            f.write(f"Q_IMPORT_PLUGIN({classname})\n")
-    else:
-        print(f"static-link: no classname in {path}/qmldir for {plugin}", file=sys.stderr)
+    # Take the class name from the archive's own qt_static_plugin_<name>
+    # symbol, not the qmldir classname: modules with a hand-written plugin
+    # class (org.kde.plasma.core, org.kde.ksvg, org.kde.breeze.components)
+    # have a generated classname in qmldir that no object defines, and
+    # Q_IMPORT_PLUGIN of it is an undefined symbol at link time (CI #23).
+    out = subprocess.run([nm, "-g", "-C", "--defined-only", archive],
+                         capture_output=True, text=True).stdout
+    names = sorted({n for n in re.findall(r" qt_static_plugin_(\w+)\(\)$", out, re.M)
+                    if not n.endswith("_factory") and "KIOPluginForMetaData" not in n})
+    if not names:
+        print(f"static-link: no qt_static_plugin symbol in {archive} for {plugin} ({path})", file=sys.stderr)
+    for classname in names:
+        if classname not in imported:
+            imported.add(classname)
+            with open(cpp, "a") as f:
+                f.write(f"Q_IMPORT_PLUGIN({classname})\n")
 with open(link, "a") as f:
     f.write("".join(p + "\n" for p in files))
 print(f"static-link: {len(seen)} QML modules", file=sys.stderr)
 PY
 
 # Everything else the plugins need comes from the static libraries.
-# kuriikwsfiltereng_private defines the same global category() logging
-# category as KF6KIOWidgets (kdirmodel.cpp.o); linking both is a duplicate
-# symbol error now that Q_IMPORT_PLUGIN pulls KIO in for real. It is a
-# private helper for a KIO filter plugin plasmashell does not use.
-ls "$usr"/lib/lib*.a | grep -v 'libkuriikwsfiltereng_private\.a$' >> "$link"
+# libkuriikwsfiltereng_private.a stays in: KF6KIOWidgets references
+# KIO::KURISearchFilterEngine from it, so excluding it (patch 5) trades
+# the duplicate category() for undefined symbols (CI #23). The duplicate
+# logging-category symbols are tolerated at link time instead
+# (shell-only.py adds --allow-multiple-definition).
+ls "$usr"/lib/lib*.a >> "$link"
 
 cat >> "$cpp" <<'EOF'
 
