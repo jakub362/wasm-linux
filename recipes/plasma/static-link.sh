@@ -152,6 +152,48 @@ PY
 # llvm-objcopy cannot redefine symbols in Wasm objects, CI #26/#29.)
 ls "$usr"/lib/lib*.a >> "$link"
 
+# Duplicate symbols: linking every plugin/library into one program hits
+# definitions that are harmless across shared libraries (category() in
+# CI #21, CoronaForeign::staticMetaObject in corebindingsplugin vs
+# plasmoidplugin in CI #32). wasm-ld has no --allow-multiple-definition
+# and llvm-objcopy cannot redefine Wasm symbols, so rename each later
+# duplicate in a copy of its archive: a same-length byte replacement of
+# the mangled name in the member objects (the name lives in the Wasm
+# linking section; internal references rename consistently, and other
+# archives resolve against the first definition).
+python3 -I - "$link" "$out" "$nm" <<'PYEOF'
+import os, re, subprocess, sys
+link, out, nm = sys.argv[1], sys.argv[2], sys.argv[3]
+files = [l.strip() for l in open(link) if l.strip()]
+seen, result, renamed = {}, [], 0
+for path in files:
+    if not path.endswith(".a") or not os.path.exists(path):
+        result.append(path); continue
+    txt = subprocess.run([nm, "-g", "--defined-only", path],
+                         capture_output=True, text=True).stdout
+    syms = set()
+    for line in txt.splitlines():
+        m = re.match(r"^[0-9a-f]+ [A-Za-z] (\S+)$", line)
+        if m: syms.add(m.group(1))
+    dups = sorted(s for s in syms if s in seen and seen[s] != path)
+    for s in syms: seen.setdefault(s, path)
+    if not dups:
+        result.append(path); continue
+    data = open(path, "rb").read()
+    for sym in dups:
+        b = sym.encode()
+        if len(b) < 4 or b not in data: continue
+        alt = b[:-1] + (b"0" if b[-1:] != b"0" else b"1")
+        if alt in data: continue
+        data = data.replace(b, alt); renamed += 1
+        print(f"static-link: renamed duplicate {sym} in {os.path.basename(path)}", file=sys.stderr)
+    copy = os.path.join(out, "dedup-" + os.path.basename(path))
+    open(copy, "wb").write(data)
+    result.append(copy)
+open(link, "w").write("".join(p + "\n" for p in result))
+print(f"static-link: {renamed} duplicate symbols renamed", file=sys.stderr)
+PYEOF
+
 cat >> "$cpp" <<'EOF'
 
 void wlRegisterStaticPlugins()
