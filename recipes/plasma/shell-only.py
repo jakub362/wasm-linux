@@ -52,8 +52,4 @@ with open("shell/CMakeLists.txt", "a") as f:
 target_sources(plasmashell PRIVATE "${WL_STATIC_DIR}/static_plugins.cpp")
 file(STRINGS "${WL_STATIC_DIR}/static_link.txt" _wl_static_link)
 target_link_libraries(plasmashell PRIVATE ${_wl_static_link})
-# Linking every static library in pulls in duplicate global logging
-# category() definitions (e.g. KF6KIOWidgets vs kuriikwsfiltereng_private,
-# CI #21); the first definition wins, which is fine for a logging category.
-target_link_options(plasmashell PRIVATE -Wl,--allow-multiple-definition)
 ''')
