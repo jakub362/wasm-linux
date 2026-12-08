@@ -146,12 +146,19 @@ print(f"static-link: {len(seen)} QML modules", file=sys.stderr)
 PY
 
 # Everything else the plugins need comes from the static libraries.
-# libkuriikwsfiltereng_private.a stays in: KF6KIOWidgets references
-# KIO::KURISearchFilterEngine from it, so excluding it (patch 5) trades
-# the duplicate category() for undefined symbols (CI #23). The duplicate
-# logging-category symbols are tolerated at link time instead
-# (shell-only.py adds --allow-multiple-definition).
-ls "$usr"/lib/lib*.a >> "$link"
+# libkuriikwsfiltereng_private.a defines the same global category()
+# logging category as KF6KIOWidgets (kdirmodel.cpp.o, CI #21), but
+# KF6KIOWidgets also references KIO::KURISearchFilterEngine from it, so
+# excluding it trades the duplicate for undefined symbols (CI #23), and
+# wasm-ld has no --allow-multiple-definition (CI #26). Link a copy with
+# its category() renamed instead.
+ls "$usr"/lib/lib*.a | grep -v 'libkuriikwsfiltereng_private\.a$' >> "$link"
+if [ -f "$usr/lib/libkuriikwsfiltereng_private.a" ]; then
+	"$REAL_LLVM/llvm-objcopy" --redefine-sym _Z8categoryv=_Z22wl_kuriikws_categoryv \
+		--redefine-sym category=wl_kuriikws_category \
+		"$usr/lib/libkuriikwsfiltereng_private.a" "$out/libkuriikwsfiltereng_private.a"
+	echo "$out/libkuriikwsfiltereng_private.a" >> "$link"
+fi
 
 cat >> "$cpp" <<'EOF'
 
