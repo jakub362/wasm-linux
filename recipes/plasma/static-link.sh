@@ -146,19 +146,11 @@ print(f"static-link: {len(seen)} QML modules", file=sys.stderr)
 PY
 
 # Everything else the plugins need comes from the static libraries.
-# libkuriikwsfiltereng_private.a defines the same global category()
-# logging category as KF6KIOWidgets (kdirmodel.cpp.o, CI #21), but
-# KF6KIOWidgets also references KIO::KURISearchFilterEngine from it, so
-# excluding it trades the duplicate for undefined symbols (CI #23), and
-# wasm-ld has no --allow-multiple-definition (CI #26). Link a copy with
-# its category() renamed instead.
-ls "$usr"/lib/lib*.a | grep -v 'libkuriikwsfiltereng_private\.a$' >> "$link"
-if [ -f "$usr/lib/libkuriikwsfiltereng_private.a" ]; then
-	"$REAL_LLVM/llvm-objcopy" --redefine-sym _Z8categoryv=_Z22wl_kuriikws_categoryv \
-		--redefine-sym category=wl_kuriikws_category \
-		"$usr/lib/libkuriikwsfiltereng_private.a" "$out/libkuriikwsfiltereng_private.a"
-	echo "$out/libkuriikwsfiltereng_private.a" >> "$link"
-fi
+# (The duplicate category() between KF6KIOWidgets and
+# libkuriikwsfiltereng_private.a is renamed at the source in
+# recipes/kio/recipe; wasm-ld has no --allow-multiple-definition and
+# llvm-objcopy cannot redefine symbols in Wasm objects, CI #26/#29.)
+ls "$usr"/lib/lib*.a >> "$link"
 
 cat >> "$cpp" <<'EOF'
 
