@@ -10,5 +10,14 @@ build() {
 	# The trash and remote: notifiers are kded modules (loadable, and there's
 	# no kded daemon here).
 	sed -i '/add_subdirectory( *kdedmodule *)/d' src/kioworkers/trash/CMakeLists.txt src/kioworkers/remote/CMakeLists.txt || return 1
+	# kuriikwsfiltereng and kdirmodel both define a global category()
+	# logging category; harmless in shared libraries, a duplicate symbol
+	# when plasmashell links every static library in (CI #21). Rename one.
+	sed -i -e 's/Q_LOGGING_CATEGORY(category,/Q_LOGGING_CATEGORY(kuriikwsCategory,/' \
+		-e 's/qCDebug(category)/qCDebug(kuriikwsCategory)/g' \
+		-e 's/qCWarning(category)/qCWarning(kuriikwsCategory)/g' \
+		-e 's/qCInfo(category)/qCInfo(kuriikwsCategory)/g' \
+		-e 's/qCCritical(category)/qCCritical(kuriikwsCategory)/g' \
+		src/urifilters/ikws/kuriikwsfiltereng.cpp || return 1
 	wl_kde -DWITH_X11=OFF -DUSE_FTPD_WSGIDAV_UNITTEST=OFF
 }
