@@ -144,7 +144,11 @@ print(f"static-link: {len(seen)} QML modules", file=sys.stderr)
 PY
 
 # Everything else the plugins need comes from the static libraries.
-ls "$usr"/lib/lib*.a >> "$link"
+# kuriikwsfiltereng_private defines the same global category() logging
+# category as KF6KIOWidgets (kdirmodel.cpp.o); linking both is a duplicate
+# symbol error now that Q_IMPORT_PLUGIN pulls KIO in for real. It is a
+# private helper for a KIO filter plugin plasmashell does not use.
+ls "$usr"/lib/lib*.a | grep -v 'libkuriikwsfiltereng_private\.a$' >> "$link"
 
 cat >> "$cpp" <<'EOF'
 
