@@ -118,7 +118,7 @@
       <button id="set-reset">Reset</button>
       <button id="set-apply" class="primary">Apply &amp; reboot</button>
     </div>
-    <p>More RAM helps big apps like Plasma (try 1 GB). 4–8 GB may be capped by the browser / 32-bit address space (4 GiB max; full 8 GB needs wasm64) — actual RAM is shown in the boot log. wasm64 needs a wasm64 kernel build; without one it falls back to wasm32. Changes apply after reboot. Screen size sets the canvas; the kernel mode may stay 1280×720.</p>
+    <p>More RAM helps big apps like Plasma (try 512 MB). The kernel currently caps RAM at 512 MB; higher settings are accepted but capped until a kernel rebuild raises the limit — actual RAM is shown in the boot log. wasm64 needs a wasm64 kernel build; without one it falls back to wasm32. Changes apply after reboot. Screen size sets the canvas; the kernel mode may stay 1280×720.</p>
   </div>
   <main>
     <div id="terminal" class="pane" tabindex="0"></div>
@@ -135,7 +135,7 @@
   </footer>
 
   <script>
-    const VERSION = "6";
+    const VERSION = "7";
     const statusText = document.getElementById("status-text");
     const dot = document.getElementById("dot");
     // Phones (WebKit: every browser on iPhone/iPad) get fewer CPU threads.
