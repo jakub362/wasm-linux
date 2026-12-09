@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 /// Create a Linux machine and run it.
-const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, console_write) => {
+const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, console_write, ram_mb) => {
   const arch_bits = variant.startsWith("wasm32_") ? 32 : 64;
   const Ulong = (arch_bits == 32) ? Number : BigInt;
 
@@ -159,12 +159,26 @@ const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, co
   };
 
   /// Memory shared between all CPUs.
-  const memory = new WebAssembly.Memory({
-    initial: Ulong(30), // TODO: extract this automatically from vmlinux.
-    maximum: Ulong(0x10000), // Allow the full 32-bit address space to be allocated.
-    shared: true,
-    address: 'i' + arch_bits,
-  });
+  // Start with the full configured RAM (64 KiB pages): growing on demand leaves the guest
+  // with too little contiguous memory for big allocations (KWin order-15 OOM at ~155 MB).
+  // If the browser refuses that much up front (phones), halve until it accepts.
+  let ram_pages = ram_mb ? Math.max(30, ram_mb * 16) : 30;
+  let memory = null;
+  while (!memory) {
+    try {
+      memory = new WebAssembly.Memory({
+        initial: Ulong(ram_pages),
+        maximum: Ulong(0x10000), // Allow the full 32-bit address space to be allocated.
+        shared: true,
+        address: 'i' + arch_bits,
+      });
+    } catch (e) {
+      if (ram_pages <= 30) throw e;
+      ram_pages = Math.max(30, ram_pages >> 1);
+      log("RAM allocation failed, retrying with " + (ram_pages >> 4) + " MB");
+    }
+  }
+  log("RAM: " + (ram_pages >> 4) + " MB");
 
   /**
    * Create and run one CPU in a background thread (a Web Worker).
