@@ -163,12 +163,13 @@ const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, co
   // with too little contiguous memory for big allocations (KWin order-15 OOM at ~155 MB).
   // If the browser refuses that much up front (phones), halve until it accepts.
   let ram_pages = ram_mb ? Math.max(30, ram_mb * 16) : 30;
+  if (arch_bits == 32) ram_pages = Math.min(0x10000, ram_pages);  // wasm32 caps at 65536 pages = 4 GiB; wasm64 allows the full 8 GB
   let memory = null;
   while (!memory) {
     try {
       memory = new WebAssembly.Memory({
         initial: Ulong(ram_pages),
-        maximum: Ulong(0x10000), // Allow the full 32-bit address space to be allocated.
+        maximum: Ulong(arch_bits == 32 ? 0x10000 : Math.max(0x10000, ram_pages)),
         shared: true,
         address: 'i' + arch_bits,
       });
