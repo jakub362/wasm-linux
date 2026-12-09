@@ -167,9 +167,29 @@ ls "$usr"/lib/lib*.a >> "$link"
 # with one exact spacing, let a repeated archive re-enter the link list
 # unrenamed, and could overwrite one dedup copy with another archive of
 # the same basename; CI #34 still failed on blkid duplicates in
-# dedup-libmount.a. This version deduplicates the link list, parses nm
-# permissively (including .o files), tries every replacement suffix,
-# uses unique copy names, and fails loudly instead of skipping.
+# dedup-libmount.a. Patch 10 deduplicated the link list, parsed nm
+# permissively (including .o files), tried every replacement suffix,
+# used unique copy names, and failed loudly instead of skipping -- and
+# CI #36 then failed in this script itself: 29 duplicates "could not be
+# renamed", every one a C++ template / vague-linkage symbol (typeinfo
+# names, QArrayDataPointer<QString> methods, QMetaType wrappers,
+# qRegisterMetaType<QJSValue>, std::__throw_length_error) in
+# libkworkspace6.a, libloginlockscreen.a,
+# libplasma_packagestructure_static.a,
+# libplasmaactivitiesextensionplugin.a and
+# libtrianglemousefilterplugin.a. Those are weak (W/V) definitions:
+# wasm-ld, like ELF ld, accepts duplicate weak/common definitions and
+# picks one, so they never needed renaming (patch 9's silent skip let
+# the link get as far as the strong blkid duplicates). Only a symbol
+# defined strongly (T/D/B/R/A/G/S) in two files is a real duplicate
+# for wasm-ld; rename only those, count the weak/common duplicates
+# left to the linker, and if a strong duplicate still cannot be
+# renamed, fail loudly with the reason. The replacement name first
+# tries the 36 one-character suffixes (proven on the strong
+# duplicates in CI #36), then two-character suffixes, so a strong
+# duplicate whose one-character candidates all happen to occur in
+# its archive -- exactly how the weak symbols failed in CI #36 --
+# still renames instead of failing the build.
 python3 -I - "$link" "$out" "$nm" <<'PYEOF'
 import os, re, subprocess, sys
 link, out, nm = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -179,44 +199,65 @@ for line in open(link):
     if p and p not in seen_files:
         seen_files.add(p); files.append(p)
 
+STRONG = set("TDBRAGSu")  # nm types wasm-ld treats as strong definitions
+# W/V/w/v are weak and C is common: duplicate weak/common definitions
+# are accepted by the linker, which picks one (CI #36, see above).
+
 def defined(path):
     if not (path.endswith(".a") or path.endswith(".o")) or not os.path.exists(path):
-        return set()
+        return {}
     txt = subprocess.run([nm, "-g", "--defined-only", path],
                          capture_output=True, text=True).stdout
-    syms = set()
+    syms = {}
     for line in txt.splitlines():
         m = re.match(r"^\s*(?:[0-9a-fA-F]+|-+)?\s*([A-Za-z])\s+(\S+)\s*$", line)
         if m and m.group(1) != "U":
-            syms.add(m.group(2))
+            syms.setdefault(m.group(2), set()).add(m.group(1))
     return syms
 
 per_file = [defined(p) for p in files]
-first, all_names = {}, set()
+first_strong, first_any, all_names = {}, {}, set()
 for i, syms in enumerate(per_file):
-    all_names |= syms
-    for s in syms:
-        first.setdefault(s, i)
+    all_names |= set(syms)
+    for s, types in syms.items():
+        first_any.setdefault(s, i)
+        if types & STRONG:
+            first_strong.setdefault(s, i)
 
-result, renamed, failed = [], 0, []
+result, renamed, failed, left_to_linker = [], 0, [], 0
 for i, path in enumerate(files):
-    dups = sorted((s for s in per_file[i] if first[s] != i),
-                  key=lambda s: (-len(s), s))
+    dups = []
+    for s, types in per_file[i].items():
+        if first_any[s] == i:
+            continue
+        if s in first_strong and first_strong[s] != i and types & STRONG:
+            dups.append(s)
+        else:
+            # Weak/common here, or only weak/common before this strong
+            # definition: the linker resolves it without renaming.
+            left_to_linker += 1
+    dups.sort(key=lambda s: (-len(s), s))
     if not dups:
         result.append(path); continue
     data = open(path, "rb").read()
     for sym in dups:
         b = sym.encode()
         alt = None
-        if len(b) >= 3 and b in data:
-            for c in b"0123456789abcdefghijklmnopqrstuvwxyz":
-                cand = b[:-1] + bytes([c])
+        if len(b) >= 2 and b in data:
+            chars = b"0123456789abcdefghijklmnopqrstuvwxyz"
+            cands = [b[:-1] + bytes([c]) for c in chars]
+            if len(b) >= 3:
+                cands += [b[:-2] + bytes([c1, c2])
+                          for c1 in chars for c2 in chars]
+            for cand in cands:
                 if cand != b and cand.decode() not in all_names and cand not in data:
                     alt = cand; break
         if alt is None:
-            failed.append(f"{sym} in {os.path.basename(path)}")
-            print(f"static-link: ERROR cannot rename duplicate {sym} in {path}",
-                  file=sys.stderr)
+            why = ("name not present in archive bytes" if b not in data
+                   else "every replacement candidate already in use")
+            failed.append(f"{sym} in {os.path.basename(path)} ({why})")
+            print(f"static-link: ERROR cannot rename duplicate {sym} "
+                  f"in {path}: {why}", file=sys.stderr)
             continue
         data = data.replace(b, alt); renamed += 1
         all_names.add(alt.decode())
@@ -229,7 +270,9 @@ if failed:
     sys.exit(f"static-link: {len(failed)} duplicate symbols could not be renamed: "
              + ", ".join(failed))
 open(link, "w").write("".join(p + "\n" for p in result))
-print(f"static-link: {renamed} duplicate symbols renamed", file=sys.stderr)
+print(f"static-link: {renamed} strong duplicate symbols renamed, "
+      f"{left_to_linker} weak/common duplicates left to the linker",
+      file=sys.stderr)
 PYEOF
 
 cat >> "$cpp" <<'EOF'
