@@ -164,6 +164,17 @@ const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, co
   // If the browser refuses that much up front (phones), halve until it accepts.
   let ram_pages = ram_mb ? Math.max(30, ram_mb * 16) : 30;
   if (arch_bits == 32) ram_pages = Math.min(0x10000, ram_pages);  // wasm32 caps at 65536 pages = 4 GiB; wasm64 allows the full 8 GB
+  // The kernel's head code grows memory itself up to a fixed 0x2000 pages (512 MB)
+  // and hangs if memory is already at/past that when _start() runs (verified:
+  // initial 8192 pages + initrd grow = silent hang; <=8064 pages total boots and
+  // the kernel grows the rest). So cap initial + initrd at 8064 pages; RAM above
+  // 512 MB needs a kernel patch raising that target, until then it caps at 512 MB.
+  const initrd_pages = Math.ceil((initrd ? initrd.byteLength : 0) / 0x10000);
+  const kernel_cap = 8064 - initrd_pages;
+  if (ram_pages > kernel_cap) {
+    ram_pages = kernel_cap;
+    log("RAM capped at 512 MB (kernel limit; higher settings need a kernel rebuild)");
+  }
   let memory = null;
   while (!memory) {
     try {
