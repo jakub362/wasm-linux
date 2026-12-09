@@ -51,6 +51,22 @@
     footer { padding: 8px 16px; color: var(--dim); font-size: 12px; border-top: 1px solid var(--line); }
     footer code { color: var(--text); }
     a { color: var(--accent); }
+    #settings-btn { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 6px;
+      padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+    #settings { position: absolute; top: 52px; right: 12px; z-index: 10; background: var(--panel);
+      border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; width: 270px;
+      box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+    #settings[hidden] { display: none; }
+    #settings h2 { margin: 0 0 10px; font-size: 14px; }
+    #settings label { display: flex; justify-content: space-between; align-items: center;
+      gap: 10px; margin: 8px 0; font-size: 13px; color: var(--dim); }
+    #settings select { background: var(--bg); color: var(--text); border: 1px solid var(--line);
+      border-radius: 6px; padding: 3px 6px; font: inherit; font-size: 13px; }
+    #settings .row { display: flex; gap: 8px; margin-top: 12px; }
+    #settings button { flex: 1; background: var(--bg); border: 1px solid var(--line); color: var(--text);
+      border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+    #settings button.primary { background: var(--accent); color: #000; border-color: var(--accent); font-weight: 600; }
+    #settings p { margin: 10px 0 0; font-size: 12px; color: var(--dim); }
   </style>
 </head>
 <body>
@@ -60,8 +76,50 @@
       <button id="tab-terminal" class="active">Terminal</button>
       <button id="tab-screen">Screen</button>
     </div>
+    <button id="settings-btn" title="Settings">⚙ Settings</button>
     <div id="status"><div id="dot"></div><span id="status-text">Loading kernel...</span></div>
   </header>
+  <div id="settings" hidden>
+    <h2>Settings</h2>
+    <label>RAM
+      <select id="set-ram">
+        <option value="256">256 MB</option>
+        <option value="512">512 MB</option>
+        <option value="1024">1 GB</option>
+        <option value="2048">2 GB</option>
+        <option value="4096">4 GB</option>
+        <option value="8192">8 GB</option>
+      </select>
+    </label>
+    <label>Architecture
+      <select id="set-arch">
+        <option value="wasm32">wasm32</option>
+        <option value="wasm64">wasm64 (experimental)</option>
+      </select>
+    </label>
+    <label>Kernel CPUs
+      <select id="set-cpus"></select>
+    </label>
+    <label>User threads
+      <select id="set-usercpus"></select>
+    </label>
+    <label>Screen
+      <select id="set-screen">
+        <option value="1280x720">1280×720</option>
+        <option value="1024x600">1024×600</option>
+        <option value="800x600">800×600</option>
+        <option value="1920x1080">1920×1080</option>
+      </select>
+    </label>
+    <label>Debug boot log
+      <input type="checkbox" id="set-debug">
+    </label>
+    <div class="row">
+      <button id="set-reset">Reset</button>
+      <button id="set-apply" class="primary">Apply &amp; reboot</button>
+    </div>
+    <p>More RAM helps big apps like Plasma (try 1 GB). 4–8 GB may be capped by the browser / 32-bit address space (4 GiB max; full 8 GB needs wasm64) — actual RAM is shown in the boot log. wasm64 needs a wasm64 kernel build; without one it falls back to wasm32. Changes apply after reboot. Screen size sets the canvas; the kernel mode may stay 1280×720.</p>
+  </div>
   <main>
     <div id="terminal" class="pane" tabindex="0"></div>
     <div id="screen" class="pane" hidden>
@@ -77,20 +135,80 @@
   </footer>
 
   <script>
-    const VERSION = "4";
-    const variant = "wasm32_nommu";
+    const VERSION = "5";
     const statusText = document.getElementById("status-text");
     const dot = document.getElementById("dot");
     // Phones (WebKit: every browser on iPhone/iPad) get fewer CPU threads.
     const phoneMode = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
       (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    // ---- Settings: RAM / CPUs / screen / debug, persisted in localStorage.
+    // URL params (?ram=1024&cpus=4&usercpus=16&screen=800x600&debug=1) override for testing.
+    const defaultUserCpus = phoneMode ? 4 : Math.min(48, Math.max(8, 2 * (navigator.hardwareConcurrency || 4)));
+    const defaults = { ram: phoneMode ? 512 : 1024, cpus: phoneMode ? 2 : 3,
+      usercpus: defaultUserCpus, screen: "1280x720", debug: phoneMode, arch: "wasm32" };
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem("wl-settings") || "{}"); } catch (e) {}
+    const params = new URLSearchParams(location.search);
+    const pick = (key, parse) => {
+      const v = params.has(key) ? params.get(key) : saved[key];
+      const n = parse(v);
+      return (v === undefined || v === null || Number.isNaN(n)) ? defaults[key] : n;
+    };
+    const settings = {
+      ram: [256, 512, 1024, 2048, 4096, 8192].includes(pick("ram", Number)) ? pick("ram", Number) : defaults.ram,
+      cpus: Math.min(8, Math.max(1, pick("cpus", Number) | 0)),
+      usercpus: Math.min(64, Math.max(1, pick("usercpus", Number) | 0)),
+      screen: ["1280x720", "1024x600", "800x600", "1920x1080"].includes(params.get("screen") || saved.screen)
+        ? (params.get("screen") || saved.screen) : defaults.screen,
+      debug: params.has("debug") ? params.get("debug") !== "0"
+        : (saved.debug !== undefined ? !!saved.debug : defaults.debug),
+      arch: ["wasm32", "wasm64"].includes(params.get("arch") || saved.arch)
+        ? (params.get("arch") || saved.arch) : defaults.arch,
+    };
+    const fillSelect = (id, values, current) => {
+      const el = document.getElementById(id);
+      for (const v of values) {
+        const o = document.createElement("option");
+        o.value = v; o.textContent = v;
+        el.appendChild(o);
+      }
+      if (!values.includes(current)) {
+        const o = document.createElement("option");
+        o.value = current; o.textContent = current;
+        el.appendChild(o);
+      }
+      el.value = current;
+    };
+    fillSelect("set-cpus", [1, 2, 3, 4, 6, 8], settings.cpus);
+    fillSelect("set-usercpus", [2, 4, 8, 16, 24, 32, 48, 64], settings.usercpus);
+    document.getElementById("set-ram").value = settings.ram;
+    document.getElementById("set-screen").value = settings.screen;
+    document.getElementById("set-debug").checked = settings.debug;
+    document.getElementById("set-arch").value = settings.arch;
+    const settingsPanel = document.getElementById("settings");
+    document.getElementById("settings-btn").onclick = () => { settingsPanel.hidden = !settingsPanel.hidden; };
+    document.getElementById("set-apply").onclick = () => {
+      localStorage.setItem("wl-settings", JSON.stringify({
+        ram: Number(document.getElementById("set-ram").value),
+        cpus: Number(document.getElementById("set-cpus").value),
+        usercpus: Number(document.getElementById("set-usercpus").value),
+        screen: document.getElementById("set-screen").value,
+        debug: document.getElementById("set-debug").checked,
+        arch: document.getElementById("set-arch").value,
+      }));
+      location.reload();
+    };
+    document.getElementById("set-reset").onclick = () => {
+      localStorage.removeItem("wl-settings");
+      location.reload();
+    };
     const setStatus = (text, state) => {
       statusText.textContent = text;
       dot.className = state || "";
     };
 
     // Small hook for automated tests (headless Chrome reads the console output from here).
-    window.wlTest = { out: "", log: "", ready: false, send: () => {} };
+    window.wlTest = { out: "", log: "", ready: false, send: () => {}, settings };
 
     document.addEventListener("DOMContentLoaded", async () => {
       const term = new Terminal({
@@ -102,7 +220,7 @@
       term.focus();
 
       // Runtime chatter (CPU start/stop) goes to the browser console, everything else to the terminal.
-      const debugBoot = phoneMode || /[?&]debug\b/.test(location.search);
+      const debugBoot = settings.debug;
       const log = (text) => {
         window.wlTest.log += text + "\n";  // runtime messages (e.g. "Wasm crash: ...") for tests
         // On iPhone/iPad (WebKit) and with ?debug, CPU start-up is shown too: there's no console to look at.
@@ -212,6 +330,7 @@
       // It lives in the kernel's shared memory; display-worker.js paints it on the canvas every frame
       // (off the main thread, which relays all kernel <-> page messages). Older browsers paint here.
       const canvas = document.getElementById("canvas");
+      { const [w, h] = settings.screen.split("x").map(Number); canvas.width = w; canvas.height = h; }
       const screenEmpty = document.getElementById("screen-empty");
       const tabTerminal = document.getElementById("tab-terminal");
       const tabScreen = document.getElementById("tab-screen");
@@ -377,7 +496,18 @@
         };
 
         setStatus("Compiling kernel...");
-        const vmlinux = await WebAssembly.compileStreaming(fetch("vmlinux.wasm?v=" + VERSION));
+        let variant = settings.arch === "wasm64" ? "wasm64_nommu" : "wasm32_nommu";
+        let kernelUrl = settings.arch === "wasm64" ? "vmlinux64.wasm" : "vmlinux.wasm";
+        let kernelResponse = await fetch(kernelUrl + "?v=" + VERSION);
+        if (!kernelResponse.ok && settings.arch === "wasm64") {
+          log("wasm64 kernel (vmlinux64.wasm) not available yet — kernel and userspace are currently built for wasm32 only. Falling back to wasm32.");
+          setStatus("wasm64 not built yet, using wasm32");
+          variant = "wasm32_nommu";
+          kernelUrl = "vmlinux.wasm";
+          kernelResponse = await fetch(kernelUrl + "?v=" + VERSION);
+        }
+        if (!kernelResponse.ok) throw new Error("Failed to fetch " + kernelUrl + " (" + kernelResponse.status + ")");
+        const vmlinux = await WebAssembly.compileStreaming(kernelResponse);
 
         // The boot image is the base system followed by the package repo. Linux accepts
         // several (compressed) cpio archives back to back, later files win.
@@ -395,13 +525,13 @@
 
         // Every process/thread gets a CPU (a browser thread) of its own while there are free ones; past
         // wasm_user_cpus they share. Starting a CPU costs a few browser threads, so scale with the device.
-        const userCpus = phoneMode ? 4 : Math.min(48, Math.max(8, 2 * (navigator.hardwareConcurrency || 4)));
         const boot_cmdline =
-          (phoneMode ? "maxcpus=2" : "maxcpus=3") + " nohz_full=0,2-63 rcu_nocbs=0,2-63 root=/dev/ram0 rootfstype=ramfs init=/init console=hvc console=ttyS0" +
-          " wasm_user_cpus=" + userCpus;
+          "maxcpus=" + settings.cpus + " nohz_full=0,2-63 rcu_nocbs=0,2-63 mem=" + settings.ram + "M" +
+          " root=/dev/ram0 rootfstype=ramfs init=/init console=hvc console=ttyS0" +
+          " wasm_user_cpus=" + settings.usercpus;
 
         setStatus("Booting...");
-        const os = await linux("linux-worker.js?v=" + VERSION, variant, vmlinux, boot_cmdline, initrd.buffer, log, console_write);
+        const os = await linux("linux-worker.js?v=" + VERSION, variant, vmlinux, boot_cmdline, initrd.buffer, log, console_write, settings.ram);
         term.onData(data => os.key_input(data));
         window.wlTest.send = (data) => os.key_input(data);
         window.wlTest.input = (dev, type, code, value) => os.input_event(dev, type, code, value);
