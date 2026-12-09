@@ -159,28 +159,24 @@ const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, co
   };
 
   /// Memory shared between all CPUs.
-  // Start with the full configured RAM (64 KiB pages): growing on demand leaves the guest
-  // with too little contiguous memory for big allocations (KWin order-15 OOM at ~155 MB).
-  // If the browser refuses that much up front (phones), halve until it accepts.
+  // Guest RAM is controlled by the Memory *maximum*, not the initial size:
+  // the kernel head grows memory towards CONFIG_BOOT_MEM_PAGES (0x7f00 pages
+  // = 2032 MiB with kernel patch 0007, 0x2000 = 512 MiB before it) and stops
+  // at the host maximum. Initial must stay small: everything allocated when
+  // _start() runs (initial + initrd grow in the worker) is reserved as the
+  // kernel break, so pre-allocating the full RAM left almost none usable
+  // (512 MiB initial -> panic, 256 MiB initial -> only ~253 MiB usable).
   let ram_pages = ram_mb ? Math.max(30, ram_mb * 16) : 30;
-  if (arch_bits == 32) ram_pages = Math.min(0x10000, ram_pages);  // wasm32 caps at 65536 pages = 4 GiB; wasm64 allows the full 8 GB
-  // The kernel's head code grows memory itself up to a fixed 0x2000 pages (512 MB)
-  // and hangs if memory is already at/past that when _start() runs (verified:
-  // initial 8192 pages + initrd grow = silent hang; <=8064 pages total boots and
-  // the kernel grows the rest). So cap initial + initrd at 8064 pages; RAM above
-  // 512 MB needs a kernel patch raising that target, until then it caps at 512 MB.
-  const initrd_pages = Math.ceil((initrd ? initrd.byteLength : 0) / 0x10000);
-  const kernel_cap = 8064 - initrd_pages;
-  if (ram_pages > kernel_cap) {
-    ram_pages = kernel_cap;
-    log("RAM capped at 512 MB (kernel limit; higher settings need a kernel rebuild)");
-  }
+  // wasm32: memblock only handles positive addresses (< 2 GiB), so cap at
+  // 0x7f00 pages even though the address space allows 0x10000. wasm64 (not
+  // built yet) allows the full 8 GB setting.
+  if (arch_bits == 32) ram_pages = Math.min(0x7f00, ram_pages);
   let memory = null;
   while (!memory) {
     try {
       memory = new WebAssembly.Memory({
-        initial: Ulong(ram_pages),
-        maximum: Ulong(arch_bits == 32 ? 0x10000 : Math.max(0x10000, ram_pages)),
+        initial: Ulong(30),
+        maximum: Ulong(ram_pages),
         shared: true,
         address: 'i' + arch_bits,
       });
