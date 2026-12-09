@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wasm-Linux <wasm-linux@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 19:51:27 +0100
+Subject: [PATCH 7/7] wasm: raise BOOT_MEM_PAGES to just under 2 GiB
+
+head.S grows Wasm memory up to CONFIG_BOOT_MEM_PAGES (0x2000 = 512 MiB)
+before start_kernel(), and setup.c reserves everything allocated before
+_start() as the kernel break. So the guest could never use more than
+512 MiB, and pre-allocating RAM on the host (initial pages) only ate
+into the usable part: at 512 MiB initial almost all pages were
+reserved and boot panicked in alloc_contig_range.
+
+Raise the target to 0x7f00 pages (2032 MiB, just under the 0x80000000
+memblock limit for positive 32-bit addresses). The host page controls
+the actual guest RAM through the WebAssembly.Memory maximum: head.S
+retries memory.grow with a decreasing delta, so it stops at the
+host maximum. Settings RAM therefore works without a cmdline param
+(parse_early_param runs long after head.S has grown memory).
+---
+ arch/wasm/Kconfig | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
+index 37dcf36..e5bbfdf 100644
+--- a/arch/wasm/Kconfig
++++ b/arch/wasm/Kconfig
+@@ -99,14 +99,23 @@ config KERNEL_START
+ 
+ config BOOT_MEM_PAGES
+ 	hex "Total number of pages to allocate when booting"
+-	default "0x2000"
++	default "0x7f00"
+ 	help
+ 	  When booting, the kernel will try to allocate a total of this many
+ 	  pages. It includes empty space up to KERNEL_START, vmlinux itself, any
+ 	  initrd the host may have loaded, and memory allocated later on.
+ 
+-	  Curiously, Wasm limits this value to 0xFFFF on 32-bit, one page less
+-	  than the theoretical maximum of 0x10000 pages for a Wasm Memory.
++	  The host controls the actual amount through the Wasm Memory maximum:
++	  head.S grows memory towards this target and stops at whatever the
++	  host allows, so a smaller maximum means less guest RAM. Keep the
++	  initial memory small: everything already allocated when _start()
++	  runs (initial pages plus the initrd) is reserved as the kernel
++	  break, so pre-allocating the full RAM leaves almost none usable.
++
++	  0x7f00 pages is just under 2 GiB, the memblock limit in setup.c
++	  (only positive 32-bit addresses). Curiously, Wasm limits this
++	  value to 0xFFFF on 32-bit, one page less than the theoretical
++	  maximum of 0x10000 pages for a Wasm Memory.
+ 
+ config WASM_PAGE_SHIFT
+ 	int "Wasm page shift (not kernel page shift)"
