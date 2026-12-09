@@ -3,7 +3,9 @@ version=1.1.0-git
 mode=native
 desc="x86-64 Linux emulator (Blink): runs x86-64 apps, mode 2"
 depends=""
-source="git+https://github.com/jart/blink.git"
+# Pinned: upstream HEAD broke the Wasm build (blink/syscall.o, CI #21+)
+# and patches/blink no longer applies; this is the last commit both fit.
+source="https://github.com/jart/blink/archive/279e7882a56f5f9a700519d61802c803833ff71a.tar.gz|1d51ae1b61565dc02c8ee9c55a4083fe4b2f695c53575e7593c4d1a62eb999a3"
 
 # Blink's configure runs test programs, so configure against the build
 # machine's compiler, then point the build at the Wasm toolchain.
