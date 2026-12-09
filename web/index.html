@@ -135,7 +135,7 @@
   </footer>
 
   <script>
-    const VERSION = "5";
+    const VERSION = "6";
     const statusText = document.getElementById("status-text");
     const dot = document.getElementById("dot");
     // Phones (WebKit: every browser on iPhone/iPad) get fewer CPU threads.
@@ -144,7 +144,7 @@
     // ---- Settings: RAM / CPUs / screen / debug, persisted in localStorage.
     // URL params (?ram=1024&cpus=4&usercpus=16&screen=800x600&debug=1) override for testing.
     const defaultUserCpus = phoneMode ? 4 : Math.min(48, Math.max(8, 2 * (navigator.hardwareConcurrency || 4)));
-    const defaults = { ram: phoneMode ? 512 : 1024, cpus: phoneMode ? 2 : 3,
+    const defaults = { ram: 256, cpus: phoneMode ? 2 : 3,
       usercpus: defaultUserCpus, screen: "1280x720", debug: phoneMode, arch: "wasm32" };
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem("wl-settings") || "{}"); } catch (e) {}
@@ -526,7 +526,7 @@
         // Every process/thread gets a CPU (a browser thread) of its own while there are free ones; past
         // wasm_user_cpus they share. Starting a CPU costs a few browser threads, so scale with the device.
         const boot_cmdline =
-          "maxcpus=" + settings.cpus + " nohz_full=0,2-63 rcu_nocbs=0,2-63 mem=" + settings.ram + "M" +
+          "maxcpus=" + settings.cpus + " nohz_full=0,2-63 rcu_nocbs=0,2-63" +
           " root=/dev/ram0 rootfstype=ramfs init=/init console=hvc console=ttyS0" +
           " wasm_user_cpus=" + settings.usercpus;
 
