@@ -7,5 +7,24 @@ makedepends="extra-cmake-modules kf6-host-tools qtbase karchive kconfig kcolorsc
 source="https://download.kde.org/stable/frameworks/6.32/ksvg-6.32.0.tar.xz|8299498d46373a84811d29415f9e5a115f491bd7b5fa11c1648fc36ca9374ad6"
 
 build() {
-	wl_kde
+	# org.kde.ksvg's QML plugin archive has the same name as
+	# org.kde.plasma.core's (libcorebindingsplugin.a) and both install
+	# into usr/lib, so libplasma's later install overwrote ksvg's and
+	# the shell reported plugin "corebindingsplugin" not found for
+	# org.kde.ksvg (2026-12-10). Keep ksvg's copy in its own QML module
+	# directory, where static-link.sh looks first, and restore whatever
+	# usr/lib copy was there before (libplasma's, from the deps cache;
+	# on a fresh build libplasma installs its own afterwards).
+	local stash=""
+	if [ -f "$WL_DEPS/usr/lib/libcorebindingsplugin.a" ]; then
+		stash="$PWD/corebindingsplugin-stash.a"
+		cp "$WL_DEPS/usr/lib/libcorebindingsplugin.a" "$stash" || return 1
+	fi
+	wl_kde || return 1
+	mkdir -p "$WL_DEPS/usr/qml/org/kde/ksvg" || return 1
+	cp "$WL_DEPS/usr/lib/libcorebindingsplugin.a" \
+		"$WL_DEPS/usr/qml/org/kde/ksvg/libcorebindingsplugin.a" || return 1
+	if [ -n "$stash" ]; then
+		cp "$stash" "$WL_DEPS/usr/lib/libcorebindingsplugin.a" || return 1
+	fi
 }
