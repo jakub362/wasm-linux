@@ -5,7 +5,7 @@
 # look-and-feel, containments, applets, wallpapers and the Plasma theme.
 # startplasma runs it inside KWin on the Screen tab.
 name=plasma
-version=6.8.4.10
+version=6.8.4.11
 mode=native
 desc="KDE Plasma desktop (plasmashell in KWin); run: startplasma"
 depends="kwin"
@@ -33,6 +33,11 @@ package() {
 	# Only org/kde: the Qt modules are linked in, and their qmldir files
 	# would point at plugin libraries that don't exist here.
 	mkdir -p "$pkgdir/usr/qml/org" && cp -r "$WL_DEPS/usr/qml/org/kde" "$pkgdir/usr/qml/org/" || return 1
+	# Desktop.qml/Panel.qml import these; fail the build rather than ship Error
+	# Starting Plasma if a slim.py trim drops one again (2026-12-10).
+	for m in plasma/activityswitcher ksvg plasma/core plasma/components plasma/plasmoid kirigami taskmanager kwindowsystem; do
+		[ -f "$pkgdir/usr/qml/org/kde/$m/qmldir" ] || { echo "plasma: missing QML module org.kde.$m" >&2; return 1; }
+	done
 	[ -d "$WL_DEPS/usr/share/knotifications6" ] && cp -r "$WL_DEPS/usr/share/knotifications6" "$pkgdir/usr/share/"
 	true
 }
