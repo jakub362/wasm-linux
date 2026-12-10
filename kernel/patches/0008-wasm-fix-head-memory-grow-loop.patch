@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wasm-Linux <wasm-linux@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 21:39:20 +0100
+Subject: [PATCH 8/8] wasm: fix head.S memory grow loop (binary search to host maximum)
+
+The old loop broke out on the first failed memory.grow (br_if on
+result == -1) and only decremented the delta after a successful
+grow. With a host maximum above CONFIG_BOOT_MEM_PAGES it kept
+growing past the target until a grow failed, then booted with
+whatever it had. With a host maximum below the target (the RAM
+setting via WebAssembly.Memory maximum, target raised to 0x7f00
+pages by patch 0007) the first grow failed immediately and the
+kernel booted with only the initial ~41 pages, hanging silently
+before any output.
+
+Replace it with a binary search: try to grow by the remaining
+delta, halve the step on failure, retry the rest on success.
+Reaches exactly min(target, host maximum) in tens of grows.
+Boot failure check now uses the actual memory size.
+---
+ arch/wasm/kernel/head.S | 62 ++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 52 insertions(+), 10 deletions(-)
+
+diff --git a/arch/wasm/kernel/head.S b/arch/wasm/kernel/head.S
+index f4eda46..e47198f 100644
+--- a/arch/wasm/kernel/head.S
++++ b/arch/wasm/kernel/head.S
+@@ -12,7 +12,9 @@
+ .globl _start
+ _start:
+ 	.functype _start() -> ()
+-	.local iLONG /* 0: alloc_limit */
++	.local iLONG /* 0: step */
++	.local iLONG /* 1: remaining */
++	.local iLONG /* 2: failed */
+ 
+ 	iLONG.const init_task
+ 	global.set current
+@@ -33,31 +35,59 @@ _start:
+ 
+ 	iLONG.const zeroptr+CONFIG_BOOT_MEM_PAGES
+ 	WASM_MEMORY_SIZE /* -> iLONG size */
+-	/* Try grow by the difference, (max - curr). */
++	/* Grow by the difference, (target - curr), as far as the host allows. */
+ 	iLONG.sub
+-	local.set 0
++	local.tee 0 /* step = remaining */
++	local.set 1
+ 	loop
+ 		local.get 0
+-		WASM_MEMORY_GROW /* iLONG new -> iLONG old_or_error. */
+-		iLONG.const -1 /* -1 means allocation failed. */
++		iLONG.eqz
++		br_if 0 /* step == 0: done, at target or host maximum */
++
++		local.get 0
++		WASM_MEMORY_GROW /* -> iLONG old size, or -1 on failure */
++		iLONG.const -1
+ 		iLONG.eq
+-		br_if 0
++		local.set 2 /* failed */
++
++		/* remaining -= step on success, unchanged on failure. */
++		local.get 1
++		local.get 0
++		iLONG.const 1
++		local.get 2
++		iLONG.sub
++		iLONG.mul
++		iLONG.sub
++		local.set 1
+ 
+ 		/*
+-		 * If we fail, keep decreasing. This often succeeds quite soon
+-		 * in browsers. The act of retrying allocations seem to work.
++		 * Next step: the rest on success, half on failure. Binary
++		 * search reaches the host maximum in O(log^2) grows instead
++		 * of decrementing one page at a time. (The old loop also
++		 * broke out on the first failure, so a host maximum below
++		 * CONFIG_BOOT_MEM_PAGES booted with only the initial pages
++		 * and hung before start_kernel() printed anything.)
++		 * step = failed ? step >> 1 : remaining
+ 		 */
+ 		local.get 0
+ 		iLONG.const 1
++		iLONG.shr_u
++		local.get 2
++		iLONG.mul
++		local.get 1
++		iLONG.const 1
++		local.get 2
+ 		iLONG.sub
++		iLONG.mul
++		iLONG.add
+ 		local.set 0
+ 	end_loop
+ 
+ 	block
+-		local.get 0
++		WASM_MEMORY_SIZE
+ 		iLONG.const 16
+ 		iLONG.lt_u
+-		br_if 0
++		br_if 0 /* Fewer than 16 pages: allocation failed. */
+ 
+ 		iLONG.const memory_end
+ 		WASM_MEMORY_SIZE /* -> iLONG size */
