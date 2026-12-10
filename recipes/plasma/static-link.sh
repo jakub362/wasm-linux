@@ -109,9 +109,12 @@ for imp in json.load(open(imports)):
     # ordered module-directory first, then usr/lib, so each module gets
     # its own archive. A qmldir classname match, when one exists, wins.
     classname = None
+    optional_plugin = False
     try:
-        m = re.search(r"^classname\s+(\w+)", open(os.path.join(path, "qmldir")).read(), re.M)
+        qmldir = open(os.path.join(path, "qmldir")).read()
+        m = re.search(r"^classname\s+(\w+)", qmldir, re.M)
         classname = m.group(1) if m else None
+        optional_plugin = bool(re.search(r"^optional plugin\s", qmldir, re.M))
     except OSError:
         pass
     cands = []
@@ -189,8 +192,18 @@ for imp in json.load(open(imports)):
     # 2026-12-10; the qmltypes exports were fine). Call the registration
     # explicitly from wlRegisterStaticPlugins() for such modules. Generated
     # plugin classes (classname matches a qt_static_plugin symbol) already
-    # call it themselves, so they are left alone.
-    if classname and classname not in names:
+    # call it themselves, so they are left alone -- unless the qmldir says
+    # "optional plugin" (org.kde.ksvg): then a static-plugin lookup failure
+    # is silently ignored and the types never register. That is what
+    # crashed plasmashell once PlasmaCore.Dialog worked (2026-12-10):
+    # DialogBackground creates its KSvg.FrameSvgItem in PlasmaQuick's
+    # separate globalEngine, the component came back not-ready with a null
+    # object, and the unchecked m_frameSvgItem->property() virtual call
+    # through nullptr trapped as a Wasm function signature mismatch.
+    # ksvg's plugin name also collides with plasma.core's
+    # (both corebindingsplugin), so do not rely on the lookup at all:
+    # register the types explicitly, like the hand-written plugins.
+    if classname and (classname not in names or optional_plugin):
         raw = subprocess.run([nm, "-g", "--defined-only", archive],
                              capture_output=True, text=True).stdout
         for fn in sorted(set(re.findall(r"_Z\d+(qml_register_types_\w+)v\b", raw))):
