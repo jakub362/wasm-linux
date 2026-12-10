@@ -81,3 +81,11 @@ edit("desktoppackage/contents/views/Panel.qml", [
     ("import org.kde.plasma.workspace.keyboardlayout as Keyboards\n", ""),
     ("Keyboards.KWinVirtualKeyboard.visible", "false /* no virtual keyboard */"),
 ])
+
+# imports/activitymanager/switcherbackend.cpp includes <KWindowInfo> but
+# never uses the class. That CamelCase header is only generated with
+# KWINDOWSYSTEM_X11=ON; here KWindowSystem is Wayland-only, so the include
+# is a fatal error (CI #70). Drop it.
+edit("imports/activitymanager/switcherbackend.cpp", [
+    ("#include <KWindowInfo>\n", ""),
+])
