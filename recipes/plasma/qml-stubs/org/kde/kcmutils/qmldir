@@ -1,0 +1,6 @@
+module org.kde.kcmutils
+singleton KCMLauncher 1.0 KCMLauncher.qml
+SimpleKCM 1.0 SimpleKCM.qml
+ScrollViewKCM 1.0 ScrollViewKCM.qml
+GridViewKCM 1.0 GridViewKCM.qml
+SettingHighlighter 1.0 SettingHighlighter.qml
