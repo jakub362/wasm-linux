@@ -101,11 +101,45 @@ for imp in json.load(open(imports)):
     if not path or not plugin or path in seen:
         continue
     seen.add(path)
+    # Plugin archive names collide: org.kde.ksvg and org.kde.plasma.core
+    # both build libcorebindingsplugin.a. Taking the first candidate (the
+    # usr/lib fallback) linked plasma.core's archive for both modules, so
+    # ksvg was never registered and ToolTip.qml failed with plugin
+    # "corebindingsplugin" not found (2026-12-10). Pick the candidate whose
+    # qt_static_plugin_<classname> symbol matches this module's qmldir
+    # classname (org_kde_ksvgPlugin vs org_kde_plasma_corePlugin).
+    classname = None
+    try:
+        m = re.search(r"^classname\s+(\w+)", open(os.path.join(path, "qmldir")).read(), re.M)
+        classname = m.group(1) if m else None
+    except OSError:
+        pass
+    cands = []
+    for cand in [os.path.join(path, f"lib{plugin}.a"), os.path.join(usr, "lib", f"lib{plugin}.a")]:
+        if os.path.exists(cand) and cand not in cands:
+            cands.append(cand)
+    for root, dirs, names in os.walk(os.path.join(usr, "qml")):
+        if f"lib{plugin}.a" in names:
+            cand = os.path.join(root, f"lib{plugin}.a")
+            if cand not in cands:
+                cands.append(cand)
+    def plugin_symbols(archive):
+        out = subprocess.run([nm, "-g", "-C", "--defined-only", archive],
+                             capture_output=True, text=True).stdout
+        return {n for n in re.findall(r" qt_static_plugin_(\w+)\(\)$", out, re.M)
+                if not n.endswith("_factory") and "KIOPluginForMetaData" not in n}
     archive = None
-    for cand in (os.path.join(path, f"lib{plugin}.a"), os.path.join(usr, "lib", f"lib{plugin}.a")):
-        if os.path.exists(cand):
-            archive = cand
-            break
+    if classname:
+        for cand in cands:
+            if classname in plugin_symbols(cand):
+                archive = cand
+                break
+        if cands and not archive:
+            print(f"static-link: ERROR no candidate for {plugin} ({path}) defines "
+                  f"qt_static_plugin_{classname}: {cands}", file=sys.stderr)
+            sys.exit(1)
+    elif cands:
+        archive = cands[0]
     if not archive:
         # Not fatal: the scanner also reports optional modules whose plugin
         # was never built here. Pure-QML modules (no plugin at all) are
@@ -129,10 +163,7 @@ for imp in json.load(open(imports)):
     # class (org.kde.plasma.core, org.kde.ksvg, org.kde.breeze.components)
     # have a generated classname in qmldir that no object defines, and
     # Q_IMPORT_PLUGIN of it is an undefined symbol at link time (CI #23).
-    out = subprocess.run([nm, "-g", "-C", "--defined-only", archive],
-                         capture_output=True, text=True).stdout
-    names = sorted({n for n in re.findall(r" qt_static_plugin_(\w+)\(\)$", out, re.M)
-                    if not n.endswith("_factory") and "KIOPluginForMetaData" not in n})
+    names = sorted(plugin_symbols(archive))
     if not names:
         print(f"static-link: no qt_static_plugin symbol in {archive} for {plugin} ({path})", file=sys.stderr)
     for classname in names:
@@ -140,6 +171,15 @@ for imp in json.load(open(imports)):
             imported.add(classname)
             with open(cpp, "a") as f:
                 f.write(f"Q_IMPORT_PLUGIN({classname})\n")
+# Modules Desktop.qml / the panel import transitively: if the scanner did
+# not see one (trimmed out of its recipe, stale staging), fail here instead
+# of shipping Error Starting Plasma (activityswitcher, 2026-12-10).
+for required in ("org/kde/plasma/activityswitcher", "org/kde/ksvg",
+                 "org/kde/plasma/core", "org/kde/plasma/plasmoid",
+                 "org/kde/kirigami", "org/kde/taskmanager",
+                 "org/kde/kwindowsystem"):
+    if not any(p.endswith("/" + required) for p in seen):
+        sys.exit(f"static-link: required QML module {required} not in scanner imports")
 with open(link, "a") as f:
     f.write("".join(p + "\n" for p in files))
 print(f"static-link: {len(seen)} QML modules", file=sys.stderr)
