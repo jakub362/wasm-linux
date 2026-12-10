@@ -18,21 +18,19 @@ delta, halve the step on failure, retry the rest on success.
 Reaches exactly min(target, host maximum) in tens of grows.
 Boot failure check now uses the actual memory size.
 ---
- arch/wasm/kernel/head.S | 62 ++++++++++++++++++++++++++++++++++-------
- 1 file changed, 52 insertions(+), 10 deletions(-)
+ arch/wasm/kernel/head.S | 60 +++++++++++++++++++++++++++++++++-------
+ 1 file changed, 50 insertions(+), 10 deletions(-)
 
 diff --git a/arch/wasm/kernel/head.S b/arch/wasm/kernel/head.S
 index f4eda46..e47198f 100644
 --- a/arch/wasm/kernel/head.S
 +++ b/arch/wasm/kernel/head.S
-@@ -12,7 +12,9 @@
+@@ -12,7 +12,7 @@
  .globl _start
  _start:
  	.functype _start() -> ()
 -	.local iLONG /* 0: alloc_limit */
-+	.local iLONG /* 0: step */
-+	.local iLONG /* 1: remaining */
-+	.local iLONG /* 2: failed */
++	.local iLONG, iLONG, iLONG /* 0: step, 1: remaining, 2: failed */
  
  	iLONG.const init_task
  	global.set current
