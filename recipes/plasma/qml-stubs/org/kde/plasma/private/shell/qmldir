@@ -1,0 +1,3 @@
+module org.kde.plasma.private.shell
+WidgetExplorer 1.0 WidgetExplorer.qml
+InteractiveConsoleWindow 1.0 InteractiveConsoleWindow.qml
