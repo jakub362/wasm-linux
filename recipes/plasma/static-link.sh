@@ -264,21 +264,39 @@ def defined(path):
     return syms
 
 per_file = [defined(p) for p in files]
-first_strong, first_any, all_names = {}, {}, set()
+# Which copy keeps the original name: a usr/lib library if one defines
+# the symbol strongly, else the first strong definition. plasmashell's
+# CMake target also links some usr/lib archives directly (KF6::Svg and
+# friends, shell/CMakeLists.txt), bypassing this list, so renaming the
+# usr/lib copy here does not remove the duplicate: CI #72 still failed
+# on KSvg::FrameSvgHelpers::* defined in the original libKF6Svg.a and
+# in the ksvg QML plugin, although the dedup copy of libKF6Svg.a had
+# been renamed. Renaming the plugin/QML copy instead leaves exactly
+# one original definition however CMake links the library; the renamed
+# copy's internal references rename with it, and outside references
+# resolve against the usr/lib definition.
+def is_lib(path):
+    return "/usr/lib/lib" in path and path.endswith(".a")
+
+keeper_strong, first_any, all_names = {}, {}, set()
 for i, syms in enumerate(per_file):
     all_names |= set(syms)
     for s, types in syms.items():
         first_any.setdefault(s, i)
-        if types & STRONG:
-            first_strong.setdefault(s, i)
+        if types & STRONG and (s not in keeper_strong or
+                               (is_lib(files[i]) and
+                                not is_lib(files[keeper_strong[s]]))):
+            keeper_strong[s] = i
 
 result, renamed, failed, left_to_linker = [], 0, [], 0
 for i, path in enumerate(files):
     dups = []
     for s, types in per_file[i].items():
-        if first_any[s] == i:
+        if keeper_strong.get(s) == i:
             continue
-        if s in first_strong and first_strong[s] != i and types & STRONG:
+        if first_any[s] == i and s not in keeper_strong:
+            continue
+        if s in keeper_strong and types & STRONG:
             dups.append(s)
         else:
             # Weak/common here, or only weak/common before this strong
