@@ -316,10 +316,17 @@ build_pkg() {
 		fetch_source "$source" "$srcdir"
 		mkdir -p "$srcdir"
 
+		# On failure, append the error lines to the end of build.log: CI
+		# annotations only show its tail, and a single huge compiler
+		# command line there pushes the actual error out of view.
 		(cd "$srcdir" && build) > "$WORK/$name/build.log" 2>&1 \
-			|| { tail -n 40 "$WORK/$name/build.log"; die "$name: build() failed (log: $WORK/$name/build.log)"; }
+			|| { grep -iE 'error:|FAILED:|undefined reference|duplicate symbol|fatal error' "$WORK/$name/build.log" | tail -n 25 > "$WORK/$name/errors.txt" || true
+			     { echo "=== $name build errors ==="; cat "$WORK/$name/errors.txt"; } >> "$WORK/$name/build.log"
+			     tail -n 40 "$WORK/$name/build.log"; die "$name: build() failed (log: $WORK/$name/build.log)"; }
 		(cd "$srcdir" && package) >> "$WORK/$name/build.log" 2>&1 \
-			|| { tail -n 40 "$WORK/$name/build.log"; die "$name: package() failed"; }
+			|| { grep -iE 'error:|FAILED:|undefined reference|duplicate symbol|fatal error' "$WORK/$name/build.log" | tail -n 25 > "$WORK/$name/errors.txt" || true
+			     { echo "=== $name package errors ==="; cat "$WORK/$name/errors.txt"; } >> "$WORK/$name/build.log"
+			     tail -n 40 "$WORK/$name/build.log"; die "$name: package() failed"; }
 
 		if [ "$kind" = lib ]; then
 			echo "$version $(recipe_hash "$recipe_dir")" > "$WL_DEPS/.built/$name"
