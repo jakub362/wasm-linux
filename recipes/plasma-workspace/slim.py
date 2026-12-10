@@ -52,6 +52,16 @@ edit("CMakeLists.txt", [
 edit("libkworkspace/CMakeLists.txt", [("ecm_finalize_qml_module(kworkspace)",
                                        "ecm_finalize_qml_module(kworkspace EXPORT libkworkspaceLibraryTargets)")])
 
+# Same for libtaskmanager (kept above): without EXPORT, its
+# taskmanager_resources_1 object target is not in the
+# libtaskmanagerLibraryTargets export set and CMake generate fails
+# (CI #59, 2026-12-10), which then also breaks plasma-desktop
+# (LibTaskManager not found).
+edit("libtaskmanager/CMakeLists.txt", [
+    (re.compile(r"ecm_finalize_qml_module\(taskmanager[^)]*\)"),
+     "ecm_finalize_qml_module(taskmanager EXPORT libtaskmanagerLibraryTargets)"),
+])
+
 # The widget explorer ("Add Widgets") needs KNewStuff and KTextWidgets; the
 # keyboard layout switcher needs KWin's D-Bus interfaces.
 edit("components/CMakeLists.txt", [("add_subdirectory(shellprivate)\n", ""), ("add_subdirectory(keyboardlayout)\n", "")])
