@@ -60,6 +60,23 @@ edit("libkworkspace/CMakeLists.txt", [("ecm_finalize_qml_module(kworkspace)",
 edit("libtaskmanager/CMakeLists.txt", [
     (re.compile(r"ecm_finalize_qml_module\(taskmanager[^)]*\)"),
      "ecm_finalize_qml_module(taskmanager EXPORT libtaskmanagerLibraryTargets)"),
+    # Upstream lists no headers in taskmanager_LIB_SRCS and never calls
+    # qt_extract_metatypes(), unlike libkworkspace above. With a static
+    # QML module that leaves AUTOMOC/qmltyperegistrar without the
+    # QML_ELEMENT types (TasksModel, ActivityInfo, ...), and the build
+    # fails in libtaskmanager (waylandstartuptasksmodel.cpp.o, CI #63:
+    # WindowTasksModel has no appId/setFilterByActivity/...). List the
+    # headers and extract metatypes like libkworkspace does.
+    ("    screencasting.cpp screencasting.h\n    screencastingrequest.cpp screencastingrequest.h\n)",
+     "    screencasting.cpp screencasting.h\n    screencastingrequest.cpp screencastingrequest.h\n"
+     "    abstracttasksmodel.h abstracttasksmodeliface.h abstracttasksproxymodeliface.h\n"
+     "    abstractwindowtasksmodel.h activityinfo.h concatenatetasksproxymodel.h\n"
+     "    flattentaskgroupsproxymodel.h launchertasksmodel.h launchertasksmodel_p.h\n"
+     "    startuptasksmodel.h taskfilterproxymodel.h taskgroupingproxymodel.h\n"
+     "    tasksmodel.h tasktools.h virtualdesktopinfo.h waylandstartuptasksmodel.h\n"
+     "    waylandtasksmodel.h windowtasksmodel.h\n)"),
+    ("add_library(taskmanager ${taskmanager_LIB_SRCS})",
+     "add_library(taskmanager ${taskmanager_LIB_SRCS})\nqt_extract_metatypes(taskmanager)"),
 ])
 
 # The widget explorer ("Add Widgets") needs KNewStuff and KTextWidgets; the
