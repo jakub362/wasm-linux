@@ -15,6 +15,17 @@ build() {
 	# directory, where static-link.sh looks first, and restore whatever
 	# usr/lib copy was there before (libplasma's, from the deps cache;
 	# on a fresh build libplasma installs its own afterwards).
+	# framesvg_helpers.h defines (not declares) borderToElementId() and
+	# sectionRect() without inline; framesvg.cpp (libKF6Svg.a) and
+	# framesvgitem.cpp (the QML plugin) both include it, so linking both
+	# archives into plasmashell is a duplicate-symbol error (CI #72,
+	# 2026-12-10; hidden upstream by shared libraries). inline makes
+	# both copies weak/vague-linkage, which wasm-ld accepts.
+	sed -i -e 's/^QString borderToElementId(/inline QString borderToElementId(/' \
+		-e 's/^QRectF sectionRect(/inline QRectF sectionRect(/' \
+		src/ksvg/private/framesvg_helpers.h || return 1
+	grep -q '^inline QString borderToElementId(' src/ksvg/private/framesvg_helpers.h || return 1
+	grep -q '^inline QRectF sectionRect(' src/ksvg/private/framesvg_helpers.h || return 1
 	local stash=""
 	if [ -f "$WL_DEPS/usr/lib/libcorebindingsplugin.a" ]; then
 		stash="$PWD/corebindingsplugin-stash.a"
