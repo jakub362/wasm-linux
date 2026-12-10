@@ -36,20 +36,34 @@ EOF
 # Plugins: KDE's (a qt_static_plugin_<name>_factory symbol, registered under
 # their namespace, which is their directory) and Qt-style ones (Q_IMPORT_PLUGIN).
 n=0
+# Two plugin roots: KDE_INSTALL_QTPLUGINDIR=plugins (kf6/*, and
+# kcoreaddons_add_plugin INSTALL_NAMESPACE users) and
+# KDE_INSTALL_PLUGINDIR=lib/qt6/plugins. plasma_add_applet installs to
+# the latter (${KDE_INSTALL_PLUGINDIR}/plasma/applets, libplasma's
+# PlasmaMacros.cmake), so scanning only usr/plugins missed every
+# plasma_add_applet plugin -- org.kde.panel and
+# org.kde.plasma.showdesktop were never linked or registered, and the
+# shell logged "Cannot load 'plasma/applets/org.kde.panel' into a
+# statically linked Qt" with no panel at all (2026-12-10). The
+# namespace is the path relative to whichever root the archive is in.
 # (Not kf6/kiod: those are the kiod daemon's, which runs on its own.)
-for a in $(cd "$usr/plugins" && find kf6 plasma -name '*.a' ! -path 'kf6/kiod/*' 2>/dev/null | sort); do
+for root in "$usr/plugins" "$usr/lib/qt6/plugins"; do
+[ -d "$root" ] || continue
+for a in $(cd "$root" && find kf6 plasma -name '*.a' ! -path 'kf6/kiod/*' 2>/dev/null | sort); do
 	ns=${a%/*}
 	file=${a##*/}
 	name=${file%.a}
 	# The plugin's name is the archive's, with or without a "lib" prefix: the
 	# one that matches its factory symbol (dots and dashes become underscores).
 	case $name in lib*)
-		"$nm" -g -C --defined-only "$usr/plugins/$a" 2>/dev/null |
+		"$nm" -g -C --defined-only "$root/$a" 2>/dev/null |
 			grep -q " qt_static_plugin_$(echo "$name" | tr '.-' '__')_factory()$" || name=${name#lib} ;;
 	esac
-	syms=$("$nm" -g -C --defined-only "$usr/plugins/$a" 2>/dev/null | awk '{print $NF}' | grep '^qt_static_plugin_' | sed 's/()$//' | sort -u)
+	# The same plugin can be installed under both roots; register it once.
+	grep -q "QStringLiteral(\"$name\"), QStringLiteral(\"$ns\")" "$calls" && continue
+	syms=$("$nm" -g -C --defined-only "$root/$a" 2>/dev/null | awk '{print $NF}' | grep '^qt_static_plugin_' | sed 's/()$//' | sort -u)
 	[ -n "$syms" ] || continue
-	echo "$usr/plugins/$a" >> "$link"
+	echo "$root/$a" >> "$link"
 	for s in $syms; do
 		case $s in
 		*_factory)
@@ -72,6 +86,7 @@ EOF
 		esac
 	done
 done
+done
 
 # The shell cannot load at all without these two, and a missing archive used
 # to be skipped silently above (stale staging, a plugin that stopped being
@@ -80,6 +95,16 @@ for required in plasma_shell plasma_lookandfeel; do
 	grep -q "QStringLiteral(\"$required\"), QStringLiteral(\"kf6/packagestructure\")" "$calls" || {
 		echo "static-link: $required not registered; $usr/plugins/kf6/packagestructure has:" >&2
 		ls "$usr/plugins/kf6/packagestructure" >&2 2>&1 || true
+		exit 1
+	}
+done
+# Same for the panel containment and the one panel applet the default
+# layout uses: without them there is a desktop but no panel, silently
+# (the lib/qt6/plugins root above, 2026-12-10).
+for required in org.kde.panel org.kde.plasma.showdesktop; do
+	grep -q "QStringLiteral(\"$required\"), QStringLiteral(\"plasma/applets\")" "$calls" || {
+		echo "static-link: $required not registered; plasma/applets archives:" >&2
+		ls "$usr/plugins/plasma/applets" "$usr/lib/qt6/plugins/plasma/applets" >&2 2>&1 || true
 		exit 1
 	}
 done
