@@ -11,6 +11,44 @@ source="https://download.kde.org/stable/plasma/6.8.4/libplasma-6.8.4.tar.xz|2d93
 build() {
 	# An unused include of an X11-only KWindowSystem header (built without X11).
 	sed -i '/^#include <KWindowInfo>$/d' src/plasmaquick/dialog.cpp || return 1
+	# DialogBackground only Q_ASSERTs that its QML component (a
+	# KSvg.FrameSvgItem, created in PlasmaQuick's globalEngine) was
+	# created; when the ksvg types were not registered in that engine the
+	# object was null and the unchecked m_frameSvgItem->property() call
+	# trapped as a Wasm function signature mismatch, killing plasmashell
+	# (2026-12-10). Log the component errors and fall back to an empty
+	# item, and guard the margins accessors the same way, so a missing
+	# background degrades instead of crashing the shell.
+	python3 -I - <<'PY' || return 1
+p = "src/plasmaquick/dialogbackground_p.cpp"
+s = open(p).read()
+old = """    m_frameSvgItem = qobject_cast<QQuickItem *>(object);
+    Q_ASSERT(m_frameSvgItem);
+"""
+new = """    m_frameSvgItem = qobject_cast<QQuickItem *>(object);
+    if (!m_frameSvgItem) {
+        for (const auto &error : component.errors()) {
+            qWarning() << "DialogBackground: could not create KSvg.FrameSvgItem:" << error.toString();
+        }
+        m_frameSvgItem = new QQuickItem(this);
+        return;
+    }
+"""
+assert old in s
+s = s.replace(old, new)
+# fixedMargins/inset/margin accessors dereference a QObject* property
+# that is null on the fallback item.
+s = s.replace('return margins->property("left").value<qreal>();',
+              'return margins ? margins->property("left").value<qreal>() : 0;')
+s = s.replace('return margins->property("top").value<qreal>();',
+              'return margins ? margins->property("top").value<qreal>() : 0;')
+s = s.replace('return margins->property("right").value<qreal>();',
+              'return margins ? margins->property("right").value<qreal>() : 0;')
+s = s.replace('return margins->property("bottom").value<qreal>();',
+              'return margins ? margins->property("bottom").value<qreal>() : 0;')
+assert "Q_ASSERT(m_frameSvgItem)" not in s and s.count("margins ? margins->property") == 4
+open(p, "w").write(s)
+PY
 	# The package structure plugins share a static helper library; installed
 	# so a program that links the plugins in finds it too.
 	sed -i 's/^add_library(plasma_packagestructure_static STATIC packages.cpp)$/&\ninstall(TARGETS plasma_packagestructure_static DESTINATION ${KDE_INSTALL_LIBDIR})/' src/plasma/packagestructure/CMakeLists.txt || return 1
