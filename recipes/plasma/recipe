@@ -5,7 +5,7 @@
 # look-and-feel, containments, applets, wallpapers and the Plasma theme.
 # startplasma runs it inside KWin on the Screen tab.
 name=plasma
-version=6.8.4.20
+version=6.8.4.21
 mode=native
 desc="KDE Plasma desktop (plasmashell in KWin); run: startplasma"
 depends="kwin"
@@ -47,6 +47,35 @@ package() {
 	for m in plasma/activityswitcher ksvg plasma/core plasma/components plasma/plasmoid kirigami taskmanager kwindowsystem kcmutils plasma/private/shell; do
 		[ -f "$pkgdir/usr/qml/org/kde/$m/qmldir" ] || { echo "plasma: missing QML module org.kde.$m" >&2; return 1; }
 	done
+	# Defaults that point at plugins this build does not ship, fixed in
+	# the copied data so only plasma rebuilds (2026-12-10):
+	# - the look-and-feel layout sets wallpaperPlugin org.kde.image,
+	#   but the image wallpaper is trimmed (needs KNightTime); the
+	#   plain color wallpaper is shipped, use it.
+	# - the default panel layout adds kickoff/pager/icontasks/
+	#   systemtray/digitalclock, all trimmed out of plasma-desktop/
+	#   plasma-workspace; add only the shipped applets instead.
+	# - the desktop containment defaults to desktop:/, whose KIO
+	#   worker is in kio-extras (not built); show ~/Desktop instead
+	#   (startplasma creates it).
+	for f in "$pkgdir"/usr/share/plasma/look-and-feel/*/contents/layouts/*.js; do
+		sed -i "s/wallpaperPlugin = 'org.kde.image'/wallpaperPlugin = 'org.kde.color'/" "$f" || return 1
+	done
+	grep -rq "org.kde.color" "$pkgdir/usr/share/plasma/look-and-feel/org.kde.breeze.desktop/contents/layouts/" || { echo "plasma: wallpaper default not patched" >&2; return 1; }
+	layout="$pkgdir/usr/share/plasma/layout-templates/org.kde.plasma.desktop.defaultPanel/contents/layout.js"
+	sed -i -e '/addWidget("org.kde.plasma.kickoff")/d' \
+		-e '/addWidget("org.kde.plasma.pager")/d' \
+		-e '/addWidget("org.kde.plasma.icontasks")/d' \
+		-e '/addWidget("org.kde.plasma.marginsseparator")/d' \
+		-e '/addWidget("org.kde.plasma.kimpanel")/d' \
+		-e '/addWidget("org.kde.plasma.systemtray")/d' \
+		-e '/addWidget("org.kde.plasma.digitalclock")/d' \
+		-e 's/addWidget("org.kde.plasma.showdesktop")/addWidget("org.kde.plasma.minimizeall")\npanel.addWidget("org.kde.plasma.showdesktop")/' \
+		"$layout" || return 1
+	grep -q 'addWidget("org.kde.plasma.showdesktop")' "$layout" && grep -q 'addWidget("org.kde.plasma.minimizeall")' "$layout" || { echo "plasma: default panel layout not patched" >&2; return 1; }
+	sed -i 's|<default>desktop:/</default>|<default>file:///root/Desktop</default>|' \
+		"$pkgdir/usr/share/plasma/plasmoids/org.kde.desktopcontainment/contents/config/main.xml" || return 1
+	grep -q 'file:///root/Desktop' "$pkgdir/usr/share/plasma/plasmoids/org.kde.desktopcontainment/contents/config/main.xml" || { echo "plasma: desktop url default not patched" >&2; return 1; }
 	[ -d "$WL_DEPS/usr/share/knotifications6" ] && cp -r "$WL_DEPS/usr/share/knotifications6" "$pkgdir/usr/share/"
 	true
 }
