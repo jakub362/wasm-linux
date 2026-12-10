@@ -91,10 +91,10 @@ for d in "$usr/share/plasma" "$usr/qml/org/kde"; do
 	[ -d "$d" ] && roots="$roots -rootPath $d"
 done
 "$WL_HOST/qt6/libexec/qmlimportscanner" $roots -importPath "$usr/qml" > "$out/qml-imports.json"
-python3 -I - "$out/qml-imports.json" "$usr" "$link" "$cpp" "$nm" <<'PY'
+python3 -I - "$out/qml-imports.json" "$usr" "$link" "$cpp" "$nm" "$calls" <<'PY'
 import json, os, re, subprocess, sys
-imports, usr, link, cpp, nm = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
-seen, files = set(), []
+imports, usr, link, cpp, nm, calls = sys.argv[1:7]
+seen, files, registered = set(), [], set()
 imported = set(__import__("re").findall(r"Q_IMPORT_PLUGIN\((\w+)\)", open(cpp).read()))
 for imp in json.load(open(imports)):
     path, plugin = imp.get("path"), imp.get("plugin")
@@ -174,11 +174,35 @@ for imp in json.load(open(imports)):
     names = sorted(plugin_symbols(archive))
     if not names:
         print(f"static-link: no qt_static_plugin symbol in {archive} for {plugin} ({path})", file=sys.stderr)
-    for classname in names:
-        if classname not in imported:
-            imported.add(classname)
+    for name in names:
+        if name not in imported:
+            imported.add(name)
             with open(cpp, "a") as f:
-                f.write(f"Q_IMPORT_PLUGIN({classname})\n")
+                f.write(f"Q_IMPORT_PLUGIN({name})\n")
+    # A hand-written plugin class (qmldir classname is a generated name no
+    # object defines, e.g. org.kde.plasma.core's CoreBindingsPlugin) never
+    # calls the generated qml_register_types_<uri>() registration: upstream
+    # it runs from a static QQmlModuleRegistration initializer when the
+    # plugin .so loads, but in a static archive that object is unreferenced
+    # and the linker drops it, so every C++ type of the module is missing
+    # at runtime (PlasmaCore.Dialog is not a type, Desktop.qml:193,
+    # 2026-12-10; the qmltypes exports were fine). Call the registration
+    # explicitly from wlRegisterStaticPlugins() for such modules. Generated
+    # plugin classes (classname matches a qt_static_plugin symbol) already
+    # call it themselves, so they are left alone.
+    if classname and classname not in names:
+        raw = subprocess.run([nm, "-g", "--defined-only", archive],
+                             capture_output=True, text=True).stdout
+        for fn in sorted(set(re.findall(r"_Z\d+(qml_register_types_\w+)v\b", raw))):
+            if fn in registered:
+                continue
+            registered.add(fn)
+            with open(cpp, "a") as f:
+                f.write(f"extern void {fn}();\n")
+            with open(calls, "a") as f:
+                f.write(f"    {fn}();\n")
+            print(f"static-link: {plugin} ({path}): hand-written plugin, "
+                  f"registering types via {fn}()", file=sys.stderr)
 # Modules Desktop.qml / the panel import transitively: if the scanner did
 # not see one (trimmed out of its recipe, stale staging), fail here instead
 # of shipping Error Starting Plasma (activityswitcher, 2026-12-10).
