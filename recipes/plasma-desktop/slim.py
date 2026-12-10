@@ -43,7 +43,8 @@ edit("CMakeLists.txt", [
     optional("PolkitQt6-1"),
     optional("LibKLookAndFeel"),
     optional("LibNotificationManager"),
-    optional("LibTaskManager"),
+    # LibTaskManager stays REQUIRED: imports/activitymanager (kept, Desktop.qml
+    # imports org.kde.plasma.activityswitcher) links PW::LibTaskManager.
     optional("KWinDBusInterface"),
     optional("ScreenSaverDBusInterface"),
     optional("KRunnerAppDBusInterface"),
@@ -54,7 +55,7 @@ edit("CMakeLists.txt", [
      "pkg_check_modules(XKBREGISTRY xkbregistry IMPORTED_TARGET)"),
     (re.compile(r'(set_package_properties\(X11 PROPERTIES.*?TYPE )REQUIRED', re.S), r"\1OPTIONAL"),
     # Only the desktop's own parts.
-    (re.compile(r"^([ \t]*add_subdirectory\((runners|kcms|knetattach|attica-kde|imports/activitymanager/|"
+    (re.compile(r"^([ \t]*add_subdirectory\((runners|kcms|knetattach|attica-kde|"
                 r"solid-device-automounter|emojier|kded|kaccess|appiumtests|doc)\))", re.M), r"# \1"),
 ])
 
@@ -69,4 +70,14 @@ edit("applets/CMakeLists.txt", [
 edit("ConfigureChecks.cmake", [
     (re.compile(r"pkg_get_variable\(XKBDIR xkeyboard-config xkb_base\).*?\nendif\(\)\n", re.S),
      'set(XKBDIR "/usr/share/X11/xkb")\ninclude(CheckFunctionExists)\n'),
+])
+
+# Panel.qml imports org.kde.plasma.workspace.keyboardlayout only for
+# Keyboards.KWinVirtualKeyboard.visible (touchingWindowOrKeyboard). That
+# module needs KWin's D-Bus interfaces, which have no recipe here, and
+# there is no virtual keyboard in the browser: drop the import and use
+# false, rather than fail loading the panel (audit 2026-12-10).
+edit("desktoppackage/contents/views/Panel.qml", [
+    ("import org.kde.plasma.workspace.keyboardlayout as Keyboards\n", ""),
+    ("Keyboards.KWinVirtualKeyboard.visible", "false /* no virtual keyboard */"),
 ])
