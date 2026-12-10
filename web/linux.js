@@ -171,22 +171,29 @@ const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, co
   // 0x7f00 pages even though the address space allows 0x10000. wasm64 (not
   // built yet) allows the full 8 GB setting.
   if (arch_bits == 32) ram_pages = Math.min(0x7f00, ram_pages);
+  // WORKAROUND until kernel patch 0008 is built: the current head.S grow
+  // loop breaks out on the first failed memory.grow, so a maximum below
+  // the 0x7f00-page target boots with only the initial pages and hangs.
+  // Giving the full target as maximum makes the first grow succeed; the
+  // guest then always gets ~2032 MiB regardless of the RAM setting.
+  // Remove this once a kernel with patch 0008 is deployed.
+  let max_pages = Math.max(ram_pages, 0x7f00);
   let memory = null;
   while (!memory) {
     try {
       memory = new WebAssembly.Memory({
         initial: Ulong(30),
-        maximum: Ulong(ram_pages),
+        maximum: Ulong(max_pages),
         shared: true,
         address: 'i' + arch_bits,
       });
     } catch (e) {
-      if (ram_pages <= 30) throw e;
-      ram_pages = Math.max(30, ram_pages >> 1);
-      log("RAM allocation failed, retrying with " + (ram_pages >> 4) + " MB");
+      if (max_pages <= 30) throw e;
+      max_pages = Math.max(30, max_pages >> 1);
+      log("RAM allocation failed, retrying with maximum " + (max_pages >> 4) + " MB (below the kernel target this may hang until patch 0008)");
     }
   }
-  log("RAM: " + (ram_pages >> 4) + " MB");
+  log("RAM: " + (ram_pages >> 4) + " MB requested, kernel will grow to ~2032 MB (workaround until kernel patch 0008)");
 
   /**
    * Create and run one CPU in a background thread (a Web Worker).
