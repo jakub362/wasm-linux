@@ -75,8 +75,20 @@ edit("libtaskmanager/CMakeLists.txt", [
      "    startuptasksmodel.h taskfilterproxymodel.h taskgroupingproxymodel.h\n"
      "    tasksmodel.h tasktools.h virtualdesktopinfo.h waylandstartuptasksmodel.h\n"
      "    waylandtasksmodel.h windowtasksmodel.h\n)"),
-    ("add_library(taskmanager ${taskmanager_LIB_SRCS})",
-     "add_library(taskmanager ${taskmanager_LIB_SRCS})\nqt_extract_metatypes(taskmanager)"),
+    # Like libkworkspace, extract metatypes after ecm_add_qml_module().
+    ("    DEPENDENCIES QtCore\n)",
+     "    DEPENDENCIES QtCore\n)\nqt_extract_metatypes(taskmanager)"),
+])
+
+# virtualdesktopinfo.cpp unconditionally includes <KX11Extras> and uses
+# QNativeInterface::QX11Application for a leftover X11Info helper that
+# nothing calls (the Wayland private class is the only backend left).
+# KWindowSystem here is built with KWINDOWSYSTEM_X11=OFF, so KX11Extras
+# is not installed and QtGui has no QX11Application: the file cannot
+# compile (CI #63/#65 libtaskmanager failures). Drop both.
+edit("libtaskmanager/virtualdesktopinfo.cpp", [
+    ("#include <KWindowSystem>\n#include <KX11Extras>\n", "#include <KWindowSystem>\n"),
+    (re.compile(r"namespace X11Info\n\{.*?\n\}\n\n", re.S), ""),
 ])
 
 # The widget explorer ("Add Widgets") needs KNewStuff and KTextWidgets; the
