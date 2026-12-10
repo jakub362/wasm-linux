@@ -23,7 +23,10 @@ def edit(path, pairs):
         f.write(s)
 
 
-KEEP = ["libkworkspace", "components", "shell", "plasma-windowed", "lookandfeel", "wallpapers"]
+# libtaskmanager: org.kde.plasma.activityswitcher (plasma-desktop) links
+# PW::LibTaskManager, and Desktop.qml imports that module, so the shell
+# cannot load without it (Error Starting Plasma, 2026-12-10).
+KEEP = ["libkworkspace", "libtaskmanager", "components", "shell", "plasma-windowed", "lookandfeel", "wallpapers"]
 
 edit("CMakeLists.txt", [
     # No Qt Location/Positioning here (only the weather and night light parts use them).
