@@ -304,9 +304,24 @@ build_pkg() {
 		[ -n "$name" ] && [ -n "$version" ] || die "$recipe_dir: name and version are required"
 
 		toolchain_env
-		local dep
+		local dep dep_dir dep_version
 		for dep in $makedepends; do
-			[ -f "$WL_DEPS/.built/$dep" ] || build_pkg "$WL_HOME/recipes/$dep"
+			# A restored deps cache can hold a library built from an older
+			# recipe (its .built stamp exists but the hash differs). Building
+			# against that stale staging fails confusingly downstream: in
+			# CI #68 plasma-desktop configured against a plasma-workspace
+			# built before libtaskmanager was kept, so LibTaskManager was
+			# not found, even though plasma-workspace itself rebuilt fine
+			# later in alphabetical order. Rebuild stale library deps first,
+			# like "all" does for the libraries themselves.
+			dep_dir="$WL_HOME/recipes/$dep"
+			dep_version=$(sed -n 's/^version=//p' "$dep_dir/recipe")
+			if grep -q '^kind=lib' "$dep_dir/recipe"; then
+				[ "$(cat "$WL_DEPS/.built/$dep" 2>/dev/null)" = "$dep_version $(recipe_hash "$dep_dir")" ] ||
+					build_pkg "$dep_dir"
+			else
+				[ -f "$WL_DEPS/.built/$dep" ] || build_pkg "$dep_dir"
+			fi
 		done
 		log "building $name $version ($mode, $kind)"
 		export srcdir="$WORK/$name/src"
