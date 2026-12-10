@@ -102,12 +102,12 @@ for imp in json.load(open(imports)):
         continue
     seen.add(path)
     # Plugin archive names collide: org.kde.ksvg and org.kde.plasma.core
-    # both build libcorebindingsplugin.a. Taking the first candidate (the
-    # usr/lib fallback) linked plasma.core's archive for both modules, so
-    # ksvg was never registered and ToolTip.qml failed with plugin
-    # "corebindingsplugin" not found (2026-12-10). Pick the candidate whose
-    # qt_static_plugin_<classname> symbol matches this module's qmldir
-    # classname (org_kde_ksvgPlugin vs org_kde_plasma_corePlugin).
+    # both build libcorebindingsplugin.a, and both install into usr/lib,
+    # so libplasma's overwrote ksvg's and ToolTip.qml failed with plugin
+    # "corebindingsplugin" not found (2026-12-10). ksvg's recipe now also
+    # keeps its copy in its QML module directory; candidates below are
+    # ordered module-directory first, then usr/lib, so each module gets
+    # its own archive. A qmldir classname match, when one exists, wins.
     classname = None
     try:
         m = re.search(r"^classname\s+(\w+)", open(os.path.join(path, "qmldir")).read(), re.M)
@@ -134,12 +134,20 @@ for imp in json.load(open(imports)):
             if classname in plugin_symbols(cand):
                 archive = cand
                 break
-        if cands and not archive:
-            print(f"static-link: ERROR no candidate for {plugin} ({path}) defines "
-                  f"qt_static_plugin_{classname}: {cands}", file=sys.stderr)
-            sys.exit(1)
-    elif cands:
+    if not archive and cands:
+        # No candidate defines the qmldir classname: for hand-written
+        # plugin classes (org.kde.plasma.core, org.kde.ksvg,
+        # org.kde.breeze.components) that classname is a generated name
+        # no object defines (CI #23), so matching on it cannot work and
+        # hard-failing on it broke CI #59. The candidates are ordered
+        # module-directory first, then usr/lib: ksvg's recipe now keeps
+        # its libcorebindingsplugin.a in its module directory, so the
+        # first candidate is the right archive for both colliding
+        # modules. Registration below uses the archive's own
+        # qt_static_plugin_<name> symbol, as before.
         archive = cands[0]
+        print(f"static-link: {plugin} ({path}): no candidate defines "
+              f"qt_static_plugin_{classname}, using {archive}", file=sys.stderr)
     if not archive:
         # Not fatal: the scanner also reports optional modules whose plugin
         # was never built here. Pure-QML modules (no plugin at all) are
