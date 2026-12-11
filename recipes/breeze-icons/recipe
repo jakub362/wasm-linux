@@ -1,0 +1,189 @@
+# The full Breeze icon theme (breeze + breeze-dark), as upstream installs
+# it, plus the empty hicolor fallback theme breeze inherits from. Data
+# only, like fonts-dejavu: no CMake build, because upstream's build also
+# compiles the KF6BreezeIcons resource library (nothing here links it)
+# and host tools for the two generation steps, which package() below
+# redoes in stdlib Python. Without any icon theme plasmashell logs
+# Icon theme "breeze"/"hicolor" not found and every icon-only applet
+# and folder-view file icon renders empty (6.8.4.24 test, 2026-12-11).
+name=breeze-icons
+version=6.32.0
+desc="Breeze icon theme (breeze, breeze-dark and hicolor fallback)"
+source="https://download.kde.org/stable/frameworks/6.32/breeze-icons-6.32.0.tar.xz|3e14087f180ece104dbf9cb23f2c7140759b9dd7c35d8d9defdfcfdee538628f"
+
+package() {
+	local icons="$pkgdir/usr/share/icons" d
+	mkdir -p "$icons/breeze" "$icons/breeze-dark" "$icons/hicolor" || return 1
+	# Every category upstream installs, symlinks (@2x/@3x dirs and the
+	# many alias icons) preserved; breeze-dark starts as the same copy
+	# and gets its symbolic icons recolored below, like upstream.
+	for d in actions animations applets apps categories devices emblems \
+			emotes mimetypes places preferences status; do
+		cp -dr "icons/$d" "$icons/breeze/" || return 1
+		cp -dr "icons/$d" "$icons/breeze-dark/" || return 1
+	done
+	# index.theme is the theme header plus the shared directory list.
+	cat icons/breeze.theme.in icons/commonthemeinfo.theme.in \
+		> "$icons/breeze/index.theme" || return 1
+	cat icons/breeze-dark.theme.in icons/commonthemeinfo.theme.in \
+		> "$icons/breeze-dark/index.theme" || return 1
+	python3 -I - "$icons" <<'PYEOF' || return 1
+import os, re, sys
+icons = sys.argv[1]
+
+# 24px versions from 22px (upstream generate-24px-versions.py, stdlib only):
+# same artwork with 1px padding, expressed as viewBox="-1 -1 24 24".
+root_re = re.compile(r'<svg\b[^>]*>', re.S)
+def attr(tag, name):
+    m = re.search(r'\b%s\s*=\s*"([^"]*)"' % name, tag)
+    return m.group(1) if m else None
+
+for theme in ("breeze", "breeze-dark"):
+    base = os.path.join(icons, theme)
+    links = []
+    for cat in sorted(os.listdir(base)):
+        d22 = os.path.join(base, cat, "22")
+        if not os.path.isdir(d22) or os.path.islink(d22):
+            continue
+        d24 = os.path.join(base, cat, "24")
+        os.makedirs(d24, exist_ok=True)
+        for scale in (2, 3):
+            link = os.path.join(base, cat, "24@%dx" % scale)
+            if not os.path.lexists(link):
+                os.symlink("24", link)
+        for name in sorted(os.listdir(d22)):
+            src = os.path.join(d22, name)
+            dst = os.path.join(d24, name)
+            if os.path.islink(src):
+                links.append((src, dst))
+                continue
+            if not name.endswith(".svg"):
+                continue
+            text = open(src, encoding="utf-8").read()
+            m = root_re.search(text)
+            if not m:
+                continue
+            tag = m.group(0)
+            vb, w, h = attr(tag, "viewBox"), attr(tag, "width"), attr(tag, "height")
+            def num(v):
+                try: return float(v.strip().removesuffix("px"))
+                except Exception: return None
+            vb_ok = vb is None or [num(x) for x in re.split(r"[,\s]+", vb.strip())] == [0.0, 0.0, 22.0, 22.0]
+            wh_ok = (w is None and h is None) or (num(w or "") == 22.0 and num(h or "") == 22.0)
+            if not (vb_ok and wh_ok) or (vb is None and (w is None or h is None)):
+                continue
+            new = tag
+            if vb is not None:
+                new = re.sub(r'\bviewBox\s*=\s*"[^"]*"', 'viewBox="-1 -1 24 24"', new)
+            else:
+                new = new[:-1] + ' viewBox="-1 -1 24 24">'
+            new = re.sub(r'\bwidth\s*=\s*"[^"]*"', 'width="24"', new)
+            new = re.sub(r'\bheight\s*=\s*"[^"]*"', 'height="24"', new)
+            open(dst, "w", encoding="utf-8").write(text[:m.start()] + new + text[m.end():])
+    for src, dst in links:
+        target = os.readlink(src).replace("/22/", "/24/")
+        resolved = os.path.normpath(os.path.join(os.path.dirname(dst), target))
+        if os.path.exists(resolved) and not os.path.lexists(dst):
+            os.symlink(target, dst)
+
+# breeze-dark symbolic icons (upstream generate-symbolic-dark): icons with a
+# current-color-scheme stylesheet get dark Text/Background colors.
+dark = os.path.join(icons, "breeze-dark")
+swap = {"Text": "#fcfcfc", "Background": "#2a2e32"}
+pat = re.compile(r'(\.ColorScheme-(Text|Background)\s*\{\s*color\s*:\s*)#[0-9a-fA-F]+')
+changed = 0
+for dirpath, dirnames, filenames in os.walk(dark):
+    dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+    for name in filenames:
+        path = os.path.join(dirpath, name)
+        if os.path.islink(path) or not name.endswith(".svg"):
+            continue
+        text = open(path, encoding="utf-8").read()
+        if "current-color-scheme" not in text:
+            continue
+        new = pat.sub(lambda m: m.group(1) + swap[m.group(2)], text)
+        if new != text:
+            open(path, "w", encoding="utf-8").write(new)
+            changed += 1
+print("dark symbolic icons recolored:", changed)
+PYEOF
+	# hicolor is the freedesktop fallback every theme inherits from;
+	# upstream hicolor-icon-theme is just this index and empty dirs.
+	# No icon-theme.cache: that is GTK's, Qt/KIconThemes cache their own.
+	cat > "$icons/hicolor/index.theme" <<'EOF2' || return 1
+[Icon Theme]
+Name=Hicolor
+Comment=Fallback icon theme
+Hidden=true
+Directories=scalable/actions,scalable/apps,scalable/categories,scalable/devices,scalable/emblems,scalable/emotes,scalable/mimetypes,scalable/places,scalable/status
+
+[scalable/actions]
+Size=48
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[scalable/apps]
+Size=48
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[scalable/categories]
+Size=48
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[scalable/devices]
+Size=48
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[scalable/emblems]
+Size=48
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[scalable/emotes]
+Size=48
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[scalable/mimetypes]
+Size=48
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[scalable/places]
+Size=48
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[scalable/status]
+Size=48
+MinSize=8
+MaxSize=512
+Type=Scalable
+EOF2
+	for d in actions apps categories devices emblems emotes mimetypes places status; do
+		mkdir -p "$icons/hicolor/scalable/$d" || return 1
+	done
+	install -Dm644 COPYING-ICONS "$pkgdir/usr/share/licenses/breeze-icons/COPYING-ICONS" || return 1
+	# Fail the build rather than ship a theme plasmashell cannot find:
+	# the panel applets' icons, a folder/mimetype icon, the generated
+	# 24px and dark variants, and the inheritance chain.
+	[ -f "$icons/breeze/actions/22/window-minimize-symbolic.svg" ] || { echo "breeze-icons: minimizeall icon missing" >&2; return 1; }
+	[ -f "$icons/breeze/places/22/desktop-symbolic.svg" ] || { echo "breeze-icons: showdesktop icon missing" >&2; return 1; }
+	[ -f "$icons/breeze/places/48/folder.svg" ] || { echo "breeze-icons: folder icon missing" >&2; return 1; }
+	[ -f "$icons/breeze/actions/24/window-minimize-symbolic.svg" ] || { echo "breeze-icons: 24px generation failed" >&2; return 1; }
+	grep -q 'color:#fcfcfc' "$icons/breeze-dark/actions/22/window-minimize-symbolic.svg" || { echo "breeze-icons: dark recolor failed" >&2; return 1; }
+	grep -q '^Inherits=hicolor' "$icons/breeze/index.theme" || { echo "breeze-icons: breeze index.theme broken" >&2; return 1; }
+	grep -q '^Inherits=breeze,hicolor' "$icons/breeze-dark/index.theme" || { echo "breeze-icons: breeze-dark index.theme broken" >&2; return 1; }
+	true
+}
