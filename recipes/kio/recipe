@@ -19,5 +19,55 @@ build() {
 		-e 's/qCInfo(category)/qCInfo(kuriikwsCategory)/g' \
 		-e 's/qCCritical(category)/qCCritical(kuriikwsCategory)/g' \
 		src/urifilters/ikws/kuriikwsfiltereng.cpp || return 1
+	# A statically registered worker (kio_file, registered by name in
+	# recipes/plasma/static-link.sh) cannot be instantiated the way
+	# Worker::createWorker does it: QPluginLoader("kf6/kio/kio_file")
+	# in a static Qt only logs "Cannot load ... into a statically
+	# linked Qt library", and the fallback spawns a kioworker
+	# executable that does not exist here. That left the desktop
+	# containment unable to list file:///root/Desktop ("Unknown
+	# protocol 'file'" before the registration, 6.8.4.23 test
+	# 2026-12-11). Look the protocol up among Qt's static plugins
+	# first (the worker is Q_IMPORT_PLUGINd as well as registered by
+	# name; see static-link.sh) and run its WorkerFactory in a
+	# thread, exactly like the existing in-process file worker path.
+	# KPluginMetaData::staticPlugin() would be the obvious accessor
+	# but it is private to KCoreAddons.
+	python3 -I - <<'PY' || return 1
+p = "src/core/worker.cpp"
+s = open(p).read()
+old = "#include <KLibexec>\n#include <KLocalizedString>\n"
+new = "#include <KLibexec>\n#include <KLocalizedString>\n#include <QJsonObject>\n"
+assert s.count(old) == 1, "worker.cpp includes changed"
+s = s.replace(old, new)
+old = """    const QString _name = KProtocolInfo::exec(protocol);"""
+new = """    // Statically registered worker (see recipes/kio/recipe): its
+    // factory is already in this program, there is no plugin file
+    // for QPluginLoader and no kioworker process to spawn.
+    for (const QStaticPlugin &plugin : QPluginLoader::staticPlugins()) {
+        const QJsonObject protocols = plugin.metaData()
+                                          .value(QStringLiteral("MetaData"))
+                                          .toObject()
+                                          .value(QStringLiteral("KDE-KIO-Protocols"))
+                                          .toObject();
+        if (!protocols.contains(protocol)) {
+            continue;
+        }
+        auto *factory = qobject_cast<WorkerFactory *>(plugin.instance());
+        if (!factory) {
+            continue;
+        }
+        auto *worker = new Worker(protocol);
+        auto *thread = new WorkerThread(worker, factory, wireThreadConnection(worker));
+        thread->start();
+        worker->setWorkerThread(thread);
+        return worker;
+    }
+
+    const QString _name = KProtocolInfo::exec(protocol);"""
+assert s.count(old) == 1, "Worker::createWorker changed"
+s = s.replace(old, new)
+open(p, "w").write(s)
+PY
 	wl_kde -DWITH_X11=OFF -DUSE_FTPD_WSGIDAV_UNITTEST=OFF
 }
