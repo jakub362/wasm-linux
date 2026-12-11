@@ -49,6 +49,54 @@ s = s.replace('return margins->property("bottom").value<qreal>();',
 assert "Q_ASSERT(m_frameSvgItem)" not in s and s.count("margins ? margins->property") == 4
 open(p, "w").write(s)
 PY
+	# Embedded-QML applets/containments (org.kde.panel,
+	# org.kde.plasma.showdesktop) have no KPackage in
+	# share/plasma/plasmoids; they exist only as statically registered
+	# plugins (recipes/plasma/static-link.sh). PluginLoader could not
+	# see them (6.8.4.23 test 2026-12-11: blue color wallpaper, no
+	# panel, no error): listAppletMetaData() asked
+	# findPlugins("plasma/applets/") with a trailing slash, which
+	# misses the static registry key "plasma/applets", so the
+	# scripting engine's createContainment("Panel", "org.kde.panel")
+	# found no such containment, new Panel returned null and the
+	# default panel layout script died before adding anything (the
+	# outer look-and-feel script still set the wallpaper). And
+	# loadAppletInternal()/loadContainmentActions() probed
+	# KPluginMetaData("plasma/applets/<id>"), a QPluginLoader file
+	# probe that in a static Qt only logs "Cannot load ... into a
+	# statically linked Qt library" and never yields the static
+	# plugin. Use the static-aware findPluginById() first, falling
+	# back to the file probe.
+	python3 -I - <<'PY' || return 1
+p = "src/plasma/pluginloader.cpp"
+s = open(p).read()
+old = 'KPluginMetaData::findPlugins(QStringLiteral("plasma/applets/"), {}, KPluginMetaData::AllowEmptyMetaData)'
+new = 'KPluginMetaData::findPlugins(QStringLiteral("plasma/applets"), {}, KPluginMetaData::AllowEmptyMetaData)'
+assert s.count(old) == 1, "listAppletMetaData findPlugins changed"
+s = s.replace(old, new)
+old = """    KPluginMetaData plugin(u"plasma/applets/" + pluginName, KPluginMetaData::AllowEmptyMetaData);"""
+new = """    KPluginMetaData plugin = KPluginMetaData::findPluginById(u"plasma/applets"_s, pluginName, KPluginMetaData::AllowEmptyMetaData);
+    if (!plugin.isValid()) {
+        plugin = KPluginMetaData(u"plasma/applets/" + pluginName, KPluginMetaData::AllowEmptyMetaData);
+    }"""
+assert s.count(old) == 1, "loadAppletInternal plugin probe changed"
+s = s.replace(old, new)
+old = """        plugin = KPluginMetaData(u"plasma/applets/" + parentPlugin, KPluginMetaData::AllowEmptyMetaData);"""
+new = """        plugin = KPluginMetaData::findPluginById(u"plasma/applets"_s, parentPlugin, KPluginMetaData::AllowEmptyMetaData);
+        if (!plugin.isValid()) {
+            plugin = KPluginMetaData(u"plasma/applets/" + parentPlugin, KPluginMetaData::AllowEmptyMetaData);
+        }"""
+assert s.count(old) == 1, "loadAppletInternal parent plugin probe changed"
+s = s.replace(old, new)
+old = """    KPluginMetaData plugin(QStringLiteral("plasma/containmentactions/") + name, KPluginMetaData::AllowEmptyMetaData);"""
+new = """    KPluginMetaData plugin = KPluginMetaData::findPluginById(QStringLiteral("plasma/containmentactions"), name, KPluginMetaData::AllowEmptyMetaData);
+    if (!plugin.isValid()) {
+        plugin = KPluginMetaData(QStringLiteral("plasma/containmentactions/") + name, KPluginMetaData::AllowEmptyMetaData);
+    }"""
+assert s.count(old) == 1, "loadContainmentActions plugin probe changed"
+s = s.replace(old, new)
+open(p, "w").write(s)
+PY
 	# The package structure plugins share a static helper library; installed
 	# so a program that links the plugins in finds it too.
 	sed -i 's/^add_library(plasma_packagestructure_static STATIC packages.cpp)$/&\ninstall(TARGETS plasma_packagestructure_static DESTINATION ${KDE_INSTALL_LIBDIR})/' src/plasma/packagestructure/CMakeLists.txt || return 1
