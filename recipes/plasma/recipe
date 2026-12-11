@@ -5,7 +5,7 @@
 # look-and-feel, containments, applets, wallpapers and the Plasma theme.
 # startplasma runs it inside KWin on the Screen tab.
 name=plasma
-version=6.8.4.21
+version=6.8.4.22
 mode=native
 desc="KDE Plasma desktop (plasmashell in KWin); run: startplasma"
 depends="kwin"
@@ -59,7 +59,10 @@ package() {
 	#   worker is in kio-extras (not built); show ~/Desktop instead
 	#   (startplasma creates it).
 	for f in "$pkgdir"/usr/share/plasma/look-and-feel/*/contents/layouts/*.js; do
-		sed -i "s/wallpaperPlugin = 'org.kde.image'/wallpaperPlugin = 'org.kde.color'/" "$f" || return 1
+		# Tolerant of quote/spacing variants in the layout JS (6.8.4.22):
+		# an exact-match sed that silently does nothing would only be
+		# caught by the grep below, after the full link.
+		sed -i -E "s/wallpaperPlugin[[:space:]]*=[[:space:]]*['\"]org\.kde\.image['\"]/wallpaperPlugin = 'org.kde.color'/" "$f" || return 1
 	done
 	grep -rq "org.kde.color" "$pkgdir/usr/share/plasma/look-and-feel/org.kde.breeze.desktop/contents/layouts/" || { echo "plasma: wallpaper default not patched" >&2; return 1; }
 	layout="$pkgdir/usr/share/plasma/layout-templates/org.kde.plasma.desktop.defaultPanel/contents/layout.js"
@@ -73,7 +76,7 @@ package() {
 		-e 's/addWidget("org.kde.plasma.showdesktop")/addWidget("org.kde.plasma.minimizeall")\npanel.addWidget("org.kde.plasma.showdesktop")/' \
 		"$layout" || return 1
 	grep -q 'addWidget("org.kde.plasma.showdesktop")' "$layout" && grep -q 'addWidget("org.kde.plasma.minimizeall")' "$layout" || { echo "plasma: default panel layout not patched" >&2; return 1; }
-	sed -i 's|<default>desktop:/</default>|<default>file:///root/Desktop</default>|' \
+	sed -i -E 's|<default>[[:space:]]*desktop:/[[:space:]]*</default>|<default>file:///root/Desktop</default>|' \
 		"$pkgdir/usr/share/plasma/plasmoids/org.kde.desktopcontainment/contents/config/main.xml" || return 1
 	grep -q 'file:///root/Desktop' "$pkgdir/usr/share/plasma/plasmoids/org.kde.desktopcontainment/contents/config/main.xml" || { echo "plasma: desktop url default not patched" >&2; return 1; }
 	[ -d "$WL_DEPS/usr/share/knotifications6" ] && cp -r "$WL_DEPS/usr/share/knotifications6" "$pkgdir/usr/share/"
