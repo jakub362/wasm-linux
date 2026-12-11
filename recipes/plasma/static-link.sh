@@ -38,14 +38,21 @@ EOF
 n=0
 # Two plugin roots: KDE_INSTALL_QTPLUGINDIR=plugins (kf6/*, and
 # kcoreaddons_add_plugin INSTALL_NAMESPACE users) and
-# KDE_INSTALL_PLUGINDIR=lib/qt6/plugins. plasma_add_applet installs to
-# the latter (${KDE_INSTALL_PLUGINDIR}/plasma/applets, libplasma's
-# PlasmaMacros.cmake), so scanning only usr/plugins missed every
-# plasma_add_applet plugin -- org.kde.panel and
-# org.kde.plasma.showdesktop were never linked or registered, and the
-# shell logged "Cannot load 'plasma/applets/org.kde.panel' into a
-# statically linked Qt" with no panel at all (2026-12-10). The
-# namespace is the path relative to whichever root the archive is in.
+# KDE_INSTALL_PLUGINDIR=lib/qt6/plugins. The namespace is the path
+# relative to whichever root the archive is in.
+# plasma_add_applet archives DO land in the first root
+# (usr/plugins/plasma/applets/org.kde.panel.a, confirmed by the CI #95
+# annotation 2026-12-11; lib/qt6/plugins/plasma/applets does not even
+# exist), so the panel was scanned and linked all along -- but never
+# registered under its name: applet/containment/wallpaper classes use
+# K_PLUGIN_CLASS_WITH_JSON, whose static symbol is
+# qt_static_plugin_<ClassName> with no _factory suffix, and the loop
+# below used to Q_IMPORT_PLUGIN those instead of
+# kRegisterStaticPluginFunction(name, namespace, ...). The shell then
+# logged "Cannot load 'plasma/applets/org.kde.panel' into a statically
+# linked Qt" and showed a desktop with no panel (2026-12-10). So for
+# plasma/* namespaces a non-_factory symbol is registered by name too
+# (6.8.4.23); Q_IMPORT_PLUGIN stays for the rest.
 # (Not kf6/kiod: those are the kiod daemon's, which runs on its own.)
 # The second root is NOT scanned like the first (6.8.4.22, after CI #93
 # failed with the 6.8.4.21 scan): kcoreaddons_add_plugin installs every
@@ -93,8 +100,19 @@ for a in $archives; do
 	# The same plugin can be installed under both roots; register it once.
 	grep -q "QStringLiteral(\"$name\"), QStringLiteral(\"$ns\")" "$calls" && continue
 	syms=$("$nm" -g -C --defined-only "$root/$a" 2>/dev/null | awk '{print $NF}' | grep '^qt_static_plugin_' | sed 's/()$//' | sort -u)
-	[ -n "$syms" ] || continue
+	if [ -z "$syms" ]; then
+		# Never skip a shell plugin silently again (the panel, above):
+		# say what the archive does export, so a CI annotation shows it.
+		case $ns in plasma/*)
+			echo "static-link: no qt_static_plugin symbol in $root/$a; plugin-ish symbols:" >&2
+			"$nm" -g -C --defined-only "$root/$a" 2>/dev/null |
+				awk '{print $NF}' | grep -i 'plugin\|factory' | sort -u | head -20 >&2 || true ;;
+		esac
+		continue
+	fi
 	echo "$root/$a" >> "$link"
+	has_factory=0
+	printf '%s\n' "$syms" | grep -q '_factory$' && has_factory=1
 	for s in $syms; do
 		case $s in
 		*_factory)
@@ -111,8 +129,28 @@ EOF
 			# a factory; they're left out for now.
 			;;
 		*)
-			grep -qx "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" "$cpp" ||
-				echo "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" >> "$cpp"
+			case $ns in
+			plasma/*)
+				# Applet/containment/wallpaper class symbol (see the
+				# root comment): register it under the archive's name
+				# and namespace, which is how the shell looks it up.
+				# If a _factory symbol also exists it already did.
+				if [ "$has_factory" = 0 ]; then
+					n=$((n + 1))
+					echo "static-link: registering $name ($ns) via $s" >&2
+					cat >> "$cpp" <<EOF
+extern const QStaticPlugin $s();
+EOF
+					cat >> "$calls" <<EOF
+    kRegisterStaticPluginFunction(QStringLiteral("$name"), QStringLiteral("$ns"), $s());
+EOF
+				fi
+				;;
+			*)
+				grep -qx "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" "$cpp" ||
+					echo "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" >> "$cpp"
+				;;
+			esac
 			;;
 		esac
 	done
@@ -131,11 +169,13 @@ for required in plasma_shell plasma_lookandfeel; do
 done
 # Same for the panel containment and the one panel applet the default
 # layout uses: without them there is a desktop but no panel, silently
-# (the lib/qt6/plugins root above, 2026-12-10).
+# (the class-symbol registration above, 2026-12-10/11).
 for required in org.kde.panel org.kde.plasma.showdesktop; do
 	grep -q "QStringLiteral(\"$required\"), QStringLiteral(\"plasma/applets\")" "$calls" || {
 		echo "static-link: $required not registered; plasma/applets archives:" >&2
 		ls "$usr/plugins/plasma/applets" "$usr/lib/qt6/plugins/plasma/applets" >&2 2>&1 || true
+		echo "static-link: plasma/wallpapers archives:" >&2
+		ls "$usr/plugins/plasma/wallpapers" "$usr/lib/qt6/plugins/plasma/wallpapers" >&2 2>&1 || true
 		exit 1
 	}
 done
