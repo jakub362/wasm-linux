@@ -9,6 +9,19 @@ makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative qtsvg kconf
 source="https://download.kde.org/stable/plasma/6.8.4/libplasma-6.8.4.tar.xz|2d935997e8475a825b7e47f48dfe47eee82e097c56f28e970951d46eb3e96254"
 
 build() {
+	# The default wallpaper plugin is hardcoded org.kde.image, which
+	# is trimmed here (needs KNightTime); only the plain color
+	# wallpaper package is shipped. The look-and-feel layout script
+	# sets org.kde.color on the desktop containment, but every
+	# containment starts from this default (and the panel containment
+	# never gets the layout assignment), so WallpaperItem logged
+	# "Error loading the wallpaper, no valid package loaded" and the
+	# desktop had no wallpaper item at all (6.8.4.28 test; the blue
+	# desktop in earlier tests was the theme background, not the
+	# color wallpaper). Default to the shipped wallpaper instead.
+	sed -i 's|defaultWallpaperPlugin\[\] = "org.kde.image"|defaultWallpaperPlugin[] = "org.kde.color"|' \
+		src/plasma/private/containment_p.cpp || return 1
+	grep -q 'defaultWallpaperPlugin\[\] = "org.kde.color"' src/plasma/private/containment_p.cpp || { echo "libplasma: default wallpaper not patched" >&2; return 1; }
 	# An unused include of an X11-only KWindowSystem header (built without X11).
 	sed -i '/^#include <KWindowInfo>$/d' src/plasmaquick/dialog.cpp || return 1
 	# DialogBackground only Q_ASSERTs that its QML component (a
