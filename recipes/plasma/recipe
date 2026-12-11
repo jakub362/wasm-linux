@@ -5,7 +5,7 @@
 # look-and-feel, containments, applets, wallpapers and the Plasma theme.
 # startplasma runs it inside KWin on the Screen tab.
 name=plasma
-version=6.8.4.23
+version=6.8.4.24
 mode=native
 desc="KDE Plasma desktop (plasmashell in KWin); run: startplasma"
 depends="kwin"
@@ -65,6 +65,14 @@ package() {
 		sed -i -E "s/wallpaperPlugin[[:space:]]*=[[:space:]]*['\"]org\.kde\.image['\"]/wallpaperPlugin = 'org.kde.color'/" "$f" || return 1
 	done
 	grep -rq "org.kde.color" "$pkgdir/usr/share/plasma/look-and-feel/org.kde.breeze.desktop/contents/layouts/" || { echo "plasma: wallpaper default not patched" >&2; return 1; }
+	# The shell package's own default layout script (contents/main.js)
+	# is the fallback when the look-and-feel layout is missing; it sets
+	# the same unshipped org.kde.image wallpaper (6.8.4.24).
+	for f in "$pkgdir"/usr/share/plasma/shells/*/contents/main.js; do
+		[ -f "$f" ] || continue
+		sed -i -E "s/wallpaperPlugin[[:space:]]*=[[:space:]]*['\"]org\.kde\.image['\"]/wallpaperPlugin = 'org.kde.color'/" "$f" || return 1
+	done
+	! grep -rq "org.kde.image" "$pkgdir/usr/share/plasma/shells/org.kde.plasma.desktop/contents/main.js" || { echo "plasma: shell main.js wallpaper not patched" >&2; return 1; }
 	layout="$pkgdir/usr/share/plasma/layout-templates/org.kde.plasma.desktop.defaultPanel/contents/layout.js"
 	sed -i -e '/addWidget("org.kde.plasma.kickoff")/d' \
 		-e '/addWidget("org.kde.plasma.pager")/d' \
