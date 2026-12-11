@@ -47,9 +47,40 @@ n=0
 # statically linked Qt" with no panel at all (2026-12-10). The
 # namespace is the path relative to whichever root the archive is in.
 # (Not kf6/kiod: those are the kiod daemon's, which runs on its own.)
+# The second root is NOT scanned like the first (6.8.4.22, after CI #93
+# failed with the 6.8.4.21 scan): kcoreaddons_add_plugin installs every
+# STATIC plugin to ${KDE_INSTALL_PLUGINDIR}/<namespace> (kcoreaddons
+# recipe), so lib/qt6/plugins/kf6/** holds plugins for other processes
+# -- KIO workers (kf6/kio), Solid backends, decoration/activities
+# plugins -- whose undefined references (libraries plasmashell does not
+# link) and duplicate strong symbols break the plasmashell link, and
+# which the shell never loads. 6.8.4.20 linked none of them and the
+# desktop loaded. From the second root take only what the shell loads
+# and the default layout uses: the panel and desktop containments, the
+# showdesktop/minimizeall applets the patched default panel layout
+# adds, and the color wallpaper the patched look-and-feel defaults to.
+# Other kept applets (clipboard, notifications, digitalclock, ...) stay
+# out until the layout uses them: each is another set of references
+# into libraries that may not be built here. Skipped archives are
+# logged, so a CI annotation shows exactly what was left out.
 for root in "$usr/plugins" "$usr/lib/qt6/plugins"; do
 [ -d "$root" ] || continue
-for a in $(cd "$root" && find kf6 plasma -name '*.a' ! -path 'kf6/kiod/*' 2>/dev/null | sort); do
+if [ "$root" = "$usr/plugins" ]; then
+	archives=$(cd "$root" && find kf6 plasma -name '*.a' ! -path 'kf6/kiod/*' 2>/dev/null | sort)
+else
+	archives=$(cd "$root" && find plasma/applets plasma/wallpapers -name '*.a' 2>/dev/null | sort)
+fi
+for a in $archives; do
+	if [ "$root" != "$usr/plugins" ]; then
+		case ${a##*/} in
+		org.kde.panel.a|liborg.kde.panel.a|\
+		org.kde.desktopcontainment.a|liborg.kde.desktopcontainment.a|\
+		org.kde.plasma.showdesktop.a|liborg.kde.plasma.showdesktop.a|\
+		org.kde.plasma.minimizeall.a|liborg.kde.plasma.minimizeall.a|\
+		org.kde.color.a|liborg.kde.color.a) ;;
+		*) echo "static-link: skipping $root/$a (not in the shell allowlist)" >&2; continue ;;
+		esac
+	fi
 	ns=${a%/*}
 	file=${a##*/}
 	name=${file%.a}
