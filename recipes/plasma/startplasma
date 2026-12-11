@@ -5,6 +5,16 @@
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}" XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$HOME/Desktop"
+# A first run before 6.8.4.24 wrote an appletsrc with the color
+# wallpaper but no panel containment (the default layout's new Panel
+# silently failed, see recipes/libplasma/recipe), and plasmashell
+# never re-runs the default layout once that file exists. Move such a
+# file aside so the layout runs again; a config with a panel, or
+# without the color wallpaper, is left alone.
+appletsrc="$XDG_CONFIG_HOME/plasma-org.kde.plasma.desktop-appletsrc"
+if [ -f "$appletsrc" ] && grep -q 'wallpaperplugin=org.kde.color' "$appletsrc" && ! grep -q 'org.kde.panel' "$appletsrc"; then
+	mv "$appletsrc" "$appletsrc.bak-no-panel"
+fi
 # The KDE session variables go to plasmashell only, inside the command
 # startkwin runs: kwin_wayland must not inherit them. With
 # KDE_FULL_SESSION + KDE_SESSION_VERSION in its environment KWin dies at
