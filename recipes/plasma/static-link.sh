@@ -36,6 +36,8 @@ EOF
 # Plugins: KDE's (a qt_static_plugin_<name>_factory symbol, registered under
 # their namespace, which is their directory) and Qt-style ones (Q_IMPORT_PLUGIN).
 n=0
+panel_qrc=0
+showdesktop_qrc=0
 # Two plugin roots: KDE_INSTALL_QTPLUGINDIR=plugins (kf6/*, and
 # kcoreaddons_add_plugin INSTALL_NAMESPACE users) and
 # KDE_INSTALL_PLUGINDIR=lib/qt6/plugins. The namespace is the path
@@ -112,6 +114,53 @@ for a in $archives; do
 		continue
 	fi
 	echo "$root/$a" >> "$link"
+	# Embedded-QML applets/wallpapers (plasma_add_applet: org.kde.panel,
+	# org.kde.plasma.showdesktop) ship no KPackage in
+	# share/plasma/plasmoids; their QML lives in the plugin archive as
+	# a Qt resource (:/qt/qml/plasma/applet/<id>/main.qml, which is
+	# what Applet::mainScript()/sourceValid() probe) plus a generated
+	# qml_register_types_plasma_applet_<id>() for the module's own
+	# types (Panel.qml's AppletContainer/ConfigOverlay, showdesktop's
+	# explicit import of its own module). Upstream both register from
+	# static initializers when the plugin .so is dlopened; in a static
+	# archive nothing references those objects, so --gc-sections drops
+	# them. Registering the applet class by name (below) was not
+	# enough: the 6.8.4.26 test had a correct PanelView window
+	# (1280x36, visible) but no panel rendered, log "error loading
+	# applet org.kde.panel (Error loading Applet: package org.kde.panel
+	# does not exist.)" -- sourceValid() false because the qrc was
+	# never registered, and the panel QML is not in the binary at all.
+	# Discover the registration/resource-init symbols in every
+	# plasma/* archive and call them from wlRegisterStaticPlugins(),
+	# like the hand-written QML modules further down. The hard check
+	# after this loop fails the build if the panel/showdesktop ones
+	# are not found, instead of shipping another invisible panel.
+	case $ns in plasma/*)
+		for sym in $("$nm" -g --defined-only "$root/$a" 2>/dev/null |
+			awk '{print $NF}' |
+			grep -E '^_Z[0-9]+qml_register_types_plasma_(applet|wallpaper)_[A-Za-z0-9_]+v$' |
+			sort -u); do
+			fn=$(printf '%s' "$sym" | sed -E 's/^_Z[0-9]+//; s/v$//')
+			grep -qx "    $fn();" "$calls" && continue
+			echo "static-link: registering embedded QML types $fn() from $name ($ns)" >&2
+			echo "extern void $fn();" >> "$cpp"
+			echo "    $fn();" >> "$calls"
+		done
+		for sym in $("$nm" -g --defined-only "$root/$a" 2>/dev/null |
+			awk '{print $NF}' |
+			grep -E '^qInitResources_[A-Za-z0-9_]+$' |
+			sort -u); do
+			grep -qx "    $sym();" "$calls" && continue
+			echo "static-link: registering embedded QML resources $sym() from $name ($ns)" >&2
+			echo "extern int $sym();" >> "$cpp"
+			echo "    $sym();" >> "$calls"
+			case $name in
+			org.kde.panel) panel_qrc=1 ;;
+			org.kde.plasma.showdesktop) showdesktop_qrc=1 ;;
+			esac
+		done
+		;;
+	esac
 	has_factory=0
 	printf '%s\n' "$syms" | grep -q '_factory$' && has_factory=1
 	for s in $syms; do
@@ -215,6 +264,30 @@ for required in org.kde.panel org.kde.plasma.showdesktop; do
 		exit 1
 	}
 done
+
+# Same for the embedded QML of the panel containment and the
+# showdesktop applet: without the qml_register_types/qInitResources
+# calls above, Applet::sourceValid() is false and the panel window
+# renders nothing ("package org.kde.panel does not exist",
+# 6.8.4.26 test). Fail here, with the archives' symbols, instead.
+for fn in qml_register_types_plasma_applet_org_kde_panel \
+	qml_register_types_plasma_applet_org_kde_plasma_showdesktop; do
+	grep -qx "    $fn();" "$calls" || {
+		echo "static-link: $fn not discovered in plasma/applets archives; qml/qrc symbols:" >&2
+		for a in "$usr"/plugins/plasma/applets/*.a "$usr"/lib/qt6/plugins/plasma/applets/*.a; do
+			[ -f "$a" ] || continue
+			echo "static-link: $a:" >&2
+			"$nm" -g --defined-only "$a" 2>/dev/null |
+				awk '{print $NF}' | grep -i 'qml_register\|qInitResources\|qrc' |
+				sort -u | head -20 >&2 || true
+		done
+		exit 1
+	}
+done
+if [ "$panel_qrc" != 1 ] || [ "$showdesktop_qrc" != 1 ]; then
+	echo "static-link: no qInitResources symbol in panel ($panel_qrc) / showdesktop ($showdesktop_qrc) archive; embedded QML would not register" >&2
+	exit 1
+fi
 
 # Same for the file KIO worker: without its by-name registration the
 # desktop containment cannot list file:///root/Desktop at all
@@ -363,7 +436,13 @@ for imp in json.load(open(imports)):
 for required in ("org/kde/plasma/activityswitcher", "org/kde/ksvg",
                  "org/kde/plasma/core", "org/kde/plasma/plasmoid",
                  "org/kde/kirigami", "org/kde/taskmanager",
-                 "org/kde/kwindowsystem"):
+                 "org/kde/kwindowsystem",
+                 # Panel.qml/showdesktop main.qml import these; their
+                 # QML is embedded in the plugin archives, so the
+                 # scanner never sees the imports (6.8.4.27). They are
+                 # in the closure via the shell/desktop QML today;
+                 # fail loudly if that ever stops being true.
+                 "org/kde/draganddrop", "org/kde/plasma/extras"):
     if not any(p.endswith("/" + required) for p in seen):
         sys.exit(f"static-link: required QML module {required} not in scanner imports")
 with open(link, "a") as f:
