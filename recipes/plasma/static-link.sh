@@ -146,18 +146,36 @@ for a in $archives; do
 			echo "extern void $fn();" >> "$cpp"
 			echo "    $fn();" >> "$calls"
 		done
+		# rcc's qInitResources_<name>() has no extern "C", so in the
+		# archive it is C++-mangled (_Z<len>qInitResources_<name>v),
+		# exactly like the qml_register_types_* above. 6.8.4.27
+		# grepped for the bare name, found nothing in any archive,
+		# and its own hard check failed the build (CI #107) before
+		# anything was published. Accept both spellings.
 		for sym in $("$nm" -g --defined-only "$root/$a" 2>/dev/null |
 			awk '{print $NF}' |
-			grep -E '^qInitResources_[A-Za-z0-9_]+$' |
+			grep -E '^(_Z[0-9]+)?qInitResources_[A-Za-z0-9_]+v?$' |
 			sort -u); do
-			grep -qx "    $sym();" "$calls" && continue
-			echo "static-link: registering embedded QML resources $sym() from $name ($ns)" >&2
-			echo "extern int $sym();" >> "$cpp"
-			echo "    $sym();" >> "$calls"
+			case $sym in
+			_Z*) fn=$(printf '%s' "$sym" | sed -E 's/^_Z[0-9]+//; s/v$//') ;;
+			*) fn=$sym ;;
+			esac
 			case $name in
 			org.kde.panel) panel_qrc=1 ;;
 			org.kde.plasma.showdesktop) showdesktop_qrc=1 ;;
 			esac
+			if grep -qx "    $fn();" "$calls"; then
+				# Same resource-init name in a second archive:
+				# one call can only pull one archive's object,
+				# so the other archive's QML would stay
+				# unregistered. Say so instead of deduping
+				# silently.
+				echo "static-link: WARNING $fn() also in $name ($ns); already registered from an earlier archive" >&2
+				continue
+			fi
+			echo "static-link: registering embedded QML resources $fn() from $name ($ns)" >&2
+			echo "extern int $fn();" >> "$cpp"
+			echo "    $fn();" >> "$calls"
 		done
 		;;
 	esac
@@ -285,7 +303,14 @@ for fn in qml_register_types_plasma_applet_org_kde_panel \
 	}
 done
 if [ "$panel_qrc" != 1 ] || [ "$showdesktop_qrc" != 1 ]; then
-	echo "static-link: no qInitResources symbol in panel ($panel_qrc) / showdesktop ($showdesktop_qrc) archive; embedded QML would not register" >&2
+	echo "static-link: no qInitResources symbol in panel ($panel_qrc) / showdesktop ($showdesktop_qrc) archive; embedded QML would not register; qml/qrc symbols:" >&2
+	for a in "$usr"/plugins/plasma/applets/*.a "$usr"/lib/qt6/plugins/plasma/applets/*.a; do
+		[ -f "$a" ] || continue
+		echo "static-link: $a:" >&2
+		"$nm" -g --defined-only "$a" 2>/dev/null |
+			awk '{print $NF}' | grep -i 'qml_register\|qInitResources\|qrc' |
+			sort -u | head -20 >&2 || true
+	done
 	exit 1
 fi
 
