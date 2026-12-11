@@ -75,7 +75,7 @@ for root in "$usr/plugins" "$usr/lib/qt6/plugins"; do
 if [ "$root" = "$usr/plugins" ]; then
 	archives=$(cd "$root" && find kf6 plasma -name '*.a' ! -path 'kf6/kiod/*' 2>/dev/null | sort)
 else
-	archives=$(cd "$root" && find plasma/applets plasma/wallpapers -name '*.a' 2>/dev/null | sort)
+	archives=$(cd "$root" && find plasma/applets plasma/wallpapers kf6/kio -name '*.a' 2>/dev/null | sort)
 fi
 for a in $archives; do
 	if [ "$root" != "$usr/plugins" ]; then
@@ -84,7 +84,8 @@ for a in $archives; do
 		org.kde.desktopcontainment.a|liborg.kde.desktopcontainment.a|\
 		org.kde.plasma.showdesktop.a|liborg.kde.plasma.showdesktop.a|\
 		org.kde.plasma.minimizeall.a|liborg.kde.plasma.minimizeall.a|\
-		org.kde.color.a|liborg.kde.color.a) ;;
+		org.kde.color.a|liborg.kde.color.a|\
+		kio_file.a|libkio_file.a) ;;
 		*) echo "static-link: skipping $root/$a (not in the shell allowlist)" >&2; continue ;;
 		esac
 	fi
@@ -146,6 +147,41 @@ EOF
 EOF
 				fi
 				;;
+			kf6/kio)
+				# KIO workers, same trap as the panel (6.8.4.23):
+				# kio_file's class is KIOPluginFactory (a real
+				# KIO::WorkerFactory, symbol qt_static_plugin_KIOPluginFactory,
+				# no _factory suffix), so it used to be Q_IMPORT_PLUGINd
+				# only. Q_IMPORT_PLUGIN registers it with Qt, but
+				# KProtocolInfoFactory discovers protocols through
+				# KPluginMetaData::findPlugins("kf6/kio"), which only
+				# consults the kRegisterStaticPluginFunction registry
+				# and the filesystem -- so the desktop containment's
+				# file:///root/Desktop failed with "Unable to create
+				# KIO worker. Unknown protocol 'file'" although the
+				# worker code was linked in (6.8.4.23 test, 2026-12-11).
+				# Register it by name, and Q_IMPORT_PLUGIN it too:
+				# Worker::createWorker (recipes/kio/recipe) finds
+				# the factory through QPluginLoader::staticPlugins(),
+				# which only lists Q_IMPORT_PLUGINd plugins. The
+				# other workers
+				# (ftp/http/trash/remote/help) are metadata-only
+				# KIOPluginForMetaData classes with no WorkerFactory
+				# and are skipped above; registering them would make
+				# their protocols known but uninstantiable.
+				if [ "$name" = kio_file ] && [ "$has_factory" = 0 ]; then
+					n=$((n + 1))
+					echo "static-link: registering $name ($ns) via $s" >&2
+					cat >> "$cpp" <<EOF
+extern const QStaticPlugin $s();
+EOF
+					cat >> "$calls" <<EOF
+    kRegisterStaticPluginFunction(QStringLiteral("$name"), QStringLiteral("$ns"), $s());
+EOF
+					grep -qx "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" "$cpp" ||
+						echo "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" >> "$cpp"
+				fi
+				;;
 			*)
 				grep -qx "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" "$cpp" ||
 					echo "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" >> "$cpp"
@@ -179,6 +215,15 @@ for required in org.kde.panel org.kde.plasma.showdesktop; do
 		exit 1
 	}
 done
+
+# Same for the file KIO worker: without its by-name registration the
+# desktop containment cannot list file:///root/Desktop at all
+# ("Unknown protocol 'file'", 6.8.4.23 test).
+grep -q 'QStringLiteral("kio_file"), QStringLiteral("kf6/kio")' "$calls" || {
+	echo "static-link: kio_file not registered; kf6/kio archives:" >&2
+	ls "$usr/plugins/kf6/kio" "$usr/lib/qt6/plugins/kf6/kio" >&2 2>&1 || true
+	exit 1
+}
 
 # QML: the modules Plasma's QML (shells, look-and-feel, plasmoids, wallpapers,
 # layout templates) imports, with their dependencies.
