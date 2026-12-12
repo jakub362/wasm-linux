@@ -364,21 +364,29 @@ for dir in "$usr/plugins/kiconthemes6/iconengines" \
 			# (libqsvgicon.a), not QSvgIconEnginePlugin: with the
 			# wrong name this check failed CI #114 (plasma
 			# 6.8.4.30) deterministically even though the plugin
-			# was found and registered above. KF6's
-			# KIconEnginePlugin is not built here at all (the
-			# kiconthemes recipe disables it like on iOS), so
-			# QSvgIconPlugin is the SVG icon engine this shell
-			# gets; accept KIconEnginePlugin too if that changes.
+			# was found and registered above.
+			# QSvgIconPlugin alone is NOT enough, though: its
+			# keys are svg/svgz, so it renders icon files but
+			# cannot answer QIcon::fromTheme() (Kirigami.Icon,
+			# every applet/folder icon), which needs the engine
+			# whose key is the theme name. That is KF6's
+			# KIconEnginePlugin (keys KIconEngine/svg/svgz/
+			# svg.gz); the kiconthemes recipe builds it since
+			# 6.8.4.32 and shell/main.cpp sets the theme name to
+			# "KIconEngine". Through 6.8.4.31 only QSvgIconPlugin
+			# was registered and the panel icons stayed empty
+			# outlines, so require KIconEnginePlugin by name.
 			case ${s#qt_static_plugin_} in
-			KIconEnginePlugin|QSvgIconPlugin|QSvgIconEnginePlugin) svg_icon_engine=1 ;;
+			KIconEnginePlugin) svg_icon_engine=1 ;;
 			esac
 		done
 	done
 done
 if [ "$svg_icon_engine" != 1 ]; then
-	echo "static-link: no SVG icon engine (KIconEnginePlugin/QSvgIconPlugin) found; icon plugin dirs:" >&2
-	ls "$usr/plugins/kiconthemes6/iconengines" "$usr/plugins/iconengines" \
-		"$usr/lib/qt6/plugins/iconengines" "$usr/lib/qt6/plugins/imageformats" >&2 2>&1 || true
+	echo "static-link: KIconEnginePlugin not found/registered (QIcon::fromTheme would return empty icons); icon plugin dirs:" >&2
+	ls "$usr/plugins/kiconthemes6/iconengines" "$usr/lib/qt6/plugins/kiconthemes6/iconengines" \
+		"$usr/plugins/iconengines" "$usr/lib/qt6/plugins/iconengines" \
+		"$usr/plugins/imageformats" "$usr/lib/qt6/plugins/imageformats" >&2 2>&1 || true
 	exit 1
 fi
 
