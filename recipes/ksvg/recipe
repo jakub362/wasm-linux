@@ -26,6 +26,39 @@ build() {
 		src/ksvg/private/framesvg_helpers.h || return 1
 	grep -q '^inline QString borderToElementId(' src/ksvg/private/framesvg_helpers.h || return 1
 	grep -q '^inline QRectF sectionRect(' src/ksvg/private/framesvg_helpers.h || return 1
+	# 6.8.4.31 test: "Could not load theme background
+	# dialogs/background widgets/background" while
+	# desktoptheme/default/{dialogs,widgets}/background.svgz are
+	# shipped in the plasma package and the panel renders white.
+	# Whether the ImageSet name/basePath/selectors or the
+	# GenericDataLocation search path is wrong is unverified, so
+	# log the failing lookup in full instead of guessing: the next
+	# test log then names the exact path that was not found.
+	python3 -I - <<'PY' || return 1
+p = "src/ksvg/private/imageset_p.cpp"
+s = open(p).read()
+old = """    if (cache && !search.isEmpty()) {
+        discoveries.insert(image, search);
+    }
+
+    return search;
+"""
+new = """    if (cache && !search.isEmpty()) {
+        discoveries.insert(image, search);
+    }
+    if (search.isEmpty()) {
+        qWarning() << "KSvg findInImageSet failed" << image << "theme" << theme
+                   << "imageSetName" << imageSetName << "basePath" << basePath
+                   << "selectors" << selectors << "fallbacks" << fallbackImageSets
+                   << "dataLocations" << QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation);
+    }
+
+    return search;
+"""
+assert s.count(old) == 1, "ImageSetPrivate::findInImageSet tail changed"
+s = s.replace(old, new)
+open(p, "w").write(s)
+PY
 	local stash=""
 	if [ -f "$WL_DEPS/usr/lib/libcorebindingsplugin.a" ]; then
 		stash="$PWD/corebindingsplugin-stash.a"
