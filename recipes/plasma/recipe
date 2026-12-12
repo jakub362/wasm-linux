@@ -5,7 +5,7 @@
 # look-and-feel, containments, applets, wallpapers and the Plasma theme.
 # startplasma runs it inside KWin on the Screen tab.
 name=plasma
-version=6.8.4.31
+version=6.8.4.32
 mode=native
 desc="KDE Plasma desktop (plasmashell in KWin); run: startplasma"
 depends="kwin,breeze-icons"
@@ -38,6 +38,42 @@ new = "void PanelView::showEvent(QShowEvent *event)\n{\n" + '''    qWarning() <<
                << "anchors" << (int)m_layerWindow->anchors() << "desiredSize" << m_layerWindow->desiredSize();
 ''' + "    PlasmaQuick::ContainmentView::showEvent(event);\n"
 assert s.count(old) == 1, "PanelView::showEvent changed"
+s = s.replace(old, new)
+open(p, "w").write(s)
+PYEOF
+	# Icon theme engine selection (6.8.4.32): upstream, the KDE
+	# platform theme plugin sets the icon theme and injects
+	# KIconEnginePlugin into the library path; KIconTheme::
+	# initTheme() does the equivalent for non-Plasma apps, but only
+	# when built with BreezeIcons (recipes/kiconthemes has
+	# USE_BreezeIcons=OFF, so initTheme() is a no-op) and
+	# plasmashell never calls it anyway. Here there is no platform
+	# theme plugin, so QIcon::themeName() stayed empty and
+	# QIcon::fromTheme() (Kirigami.Icon: minimizeall/showdesktop,
+	# folder-view icons) returned empty icons through 6.8.4.31
+	# even with breeze-icons installed and QSvgIconPlugin linked.
+	# Mirror initTheme(): theme name "KIconEngine" selects
+	# KIconEnginePlugin (built by recipes/kiconthemes, registered
+	# first by static-link.sh) as the theme engine, which resolves
+	# names through KIconLoader (kdeglobals [Icons] Theme, default
+	# breeze) and recolors symbolic icons; fallback breeze covers
+	# plain Qt theme lookups. Log both so the next test log proves
+	# the selection instead of inferring it from empty squares.
+	python3 -I - <<'PYEOF' || return 1
+p = "shell/main.cpp"
+s = open(p).read()
+old = "#include <QDir>\n"
+new = "#include <QDir>\n#include <QIcon>\n"
+assert s.count(old) == 1, "shell/main.cpp includes changed"
+s = s.replace(old, new)
+old = "    QApplication app(argc, argv);\n"
+new = old + """    QIcon::setThemeName(QStringLiteral("KIconEngine"));
+    QIcon::setFallbackThemeName(QStringLiteral("breeze"));
+    qWarning() << "plasmashell icon theme" << QIcon::themeName()
+               << "fallback" << QIcon::fallbackThemeName()
+               << "search paths" << QIcon::themeSearchPaths();
+"""
+assert s.count(old) == 1, "shell/main.cpp QApplication changed"
 s = s.replace(old, new)
 open(p, "w").write(s)
 PYEOF
