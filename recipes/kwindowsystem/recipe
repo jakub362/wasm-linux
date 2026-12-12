@@ -7,10 +7,24 @@ makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative wayland way
 source="https://download.kde.org/stable/frameworks/6.32/kwindowsystem-6.32.0.tar.xz|43a32eb940c740f5acc917ce24c4939ba08b9e08c26091dbb5577ad0ef74f3a0"
 
 build() {
-	# With the Wayland API (KWaylandExtras, which KWin uses) but without the
-	# Wayland platform plugin: that one is loaded at runtime; KWin builds in its own.
+	# With the Wayland API (KWaylandExtras, which KWin uses) and, since
+	# plasma 6.8.4.34, the Wayland platform plugin
+	# (KF6WindowSystemKWaylandPlugin, a static archive in
+	# usr/plugins/kf6/kwindowsystem). KWin builds in its own and does not
+	# link this one; plasmashell gets it through recipes/plasma/
+	# static-link.sh (Q_IMPORT_PLUGIN: KWindowSystem looks platform
+	# plugins up in QPluginLoader::staticPlugins() first). Without it
+	# plasmashell logged "kf.windowsystem: Could not find any platform
+	# plugin": KWindowSystem.showingDesktop (showdesktop/minimizeall,
+	# Panel.qml) did nothing, KWindowShadow/KWindowEffects (panel and
+	# popup shadows, blur) failed, and there was no xdg-activation for
+	# starting or raising windows.
 	# QML on: Panel.qml imports org.kde.kwindowsystem (KWindowSystem.showingDesktop).
-	sed -i '/add_subdirectory(wayland)/d' src/platforms/CMakeLists.txt
 	wl_kde \
-		-DKWINDOWSYSTEM_X11=OFF -DKWINDOWSYSTEM_WAYLAND=ON -DKWINDOWSYSTEM_QML=ON
+		-DKWINDOWSYSTEM_X11=OFF -DKWINDOWSYSTEM_WAYLAND=ON -DKWINDOWSYSTEM_QML=ON || return 1
+	[ -f "$WL_DEPS/usr/plugins/kf6/kwindowsystem/libKF6WindowSystemKWaylandPlugin.a" ] || {
+		echo "kwindowsystem: Wayland platform plugin not installed where static-link.sh scans" >&2
+		find "$WL_DEPS/usr" -name '*WindowSystem*Plugin*' >&2
+		return 1
+	}
 }

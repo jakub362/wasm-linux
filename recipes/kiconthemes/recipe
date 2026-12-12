@@ -18,13 +18,11 @@ build() {
 	# plasmashell. Without it the panel icons stayed empty outlines
 	# through 6.8.4.31: Kirigami.Icon goes through
 	# QIcon::fromTheme(), which needs an icon engine plugin whose
-	# key matches the theme name ("KIconEngine", set in
-	# shell/main.cpp by recipes/plasma/recipe, mirroring
-	# KIconTheme::initTheme() with BreezeIcons). Qt's qsvgicon
-	# (keys svg/svgz only) can render an .svg file but cannot answer
-	# a theme lookup, and USE_BreezeIcons=OFF makes
-	# KIconTheme::initTheme() a no-op here, so nothing else sets
-	# the theme name either (no KDE platform theme plugin).
+	# key matches the theme name ("KIconEngine", set by
+	# KIconTheme::initTheme(), patched below to work without
+	# BreezeIcons). Qt's qsvgicon (keys svg/svgz only) can render an
+	# .svg file but cannot answer a theme lookup, and there is no KDE
+	# platform theme plugin to do it instead.
 	# src/CMakeLists.txt has three if(NOT IOS) blocks in order:
 	# kiconfinder, the plugin library, the plugin install. Disable
 	# only the first.
@@ -36,7 +34,50 @@ s = s.replace("if(NOT IOS)\n", "if(FALSE) # kiconfinder tool only; KIconEnginePl
 assert "add_library(KIconEnginePlugin MODULE" in s
 open(p, "w").write(s)
 PY
-	wl_kde -DUSE_BreezeIcons=OFF
+	# KIconTheme::initTheme() without the BreezeIcons library
+	# (plasma 6.8.4.34). With USE_BreezeIcons=OFF upstream compiles an
+	# empty initTheme() and a startup hook that only sets up the color
+	# scheme; the real one (BreezeIcons branch) is what makes icons
+	# work without the KDE platform theme plugin: it sets the Qt theme
+	# name to "KIconEngine" (selects KIconEnginePlugin by key, Qt
+	# change 563241) AND records the real theme (kdeglobals [Icons]
+	# Theme, default breeze) in _themeOverride, which
+	# KIconTheme::current() returns. 6.8.4.33 set only the Qt theme
+	# name from plasmashell's main.cpp, so KIconTheme::current() fell
+	# through to QIcon::themeName() and KIconLoader looked for an icon
+	# theme directory called "KIconEngine" ("Icon theme KIconEngine
+	# not found", every applet/folder icon an empty outline). Compile
+	# the BreezeIcons branch instead, with BreezeIcons::initIcons()
+	# (compiled-in icon resources + fallback name) replaced by the
+	# fallback name alone: breeze-icons ships the theme as files.
+	# Programs call KIconTheme::initTheme() before QApplication, as
+	# upstream KDE apps do (recipes/plasma/recipe for plasmashell).
+	# Its early return for a platform theme named "kde" is dropped:
+	# upstream that is plasma-integration's KDEPlatformTheme, which
+	# creates KIconEngines itself; here the only "kde" theme is Qt's
+	# built-in QKdeTheme (XDG_CURRENT_DESKTOP=KDE), which does not,
+	# so the check would skip exactly the setup this build needs.
+	python3 -I - <<'PY' || return 1
+p = "src/kicontheme.cpp"
+s = open(p).read()
+for old, new in [
+    ("#if !USE_BreezeIcons\n", "#if 0 // Wasm Linux: always the full initTheme(), without BreezeIcons\n"),
+    ("#include <BreezeIcons>\n", ""),
+    ("    BreezeIcons::initIcons();\n",
+     "    if (QIcon::fallbackThemeName().isEmpty() || QIcon::fallbackThemeName() == QLatin1String(\"hicolor\")) {\n"
+     "        QIcon::setFallbackThemeName(QStringLiteral(\"breeze\"));\n"
+     "    }\n"),
+    ("    if (QGuiApplicationPrivate::platformTheme() && QGuiApplicationPrivate::platformTheme()->name() == QLatin1String(\"kde\")) {\n"
+     "        return;\n"
+     "    }\n",
+     "    // (Wasm Linux: no plasma-integration; Qt's own QKdeTheme is also named \"kde\".)\n"),
+]:
+    assert s.count(old) == 1, f"kicontheme.cpp changed: {old!r}"
+    s = s.replace(old, new)
+assert 'QIcon::setThemeName(QStringLiteral("KIconEngine"));' in s and "*_themeOverride() = themeToUse;" in s
+open(p, "w").write(s)
+PY
+	wl_kde -DUSE_BreezeIcons=OFF || return 1
 	# Fail here, not after the plasma link, if the plugin archive
 	# did not land where static-link.sh scans for it.
 	# Test the exact archive in each candidate dir: a multi-glob

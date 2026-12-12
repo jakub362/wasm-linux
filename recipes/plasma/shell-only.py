@@ -52,4 +52,6 @@ with open("shell/CMakeLists.txt", "a") as f:
 target_sources(plasmashell PRIVATE "${WL_STATIC_DIR}/static_plugins.cpp")
 file(STRINGS "${WL_STATIC_DIR}/static_link.txt" _wl_static_link)
 target_link_libraries(plasmashell PRIVATE ${_wl_static_link})
+# KIconTheme::initTheme() in main() (recipes/plasma/recipe).
+target_link_libraries(plasmashell PRIVATE KF6::IconThemes)
 ''')
