@@ -360,14 +360,23 @@ for dir in "$usr/plugins/kiconthemes6/iconengines" \
 			grep -qx "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" "$cpp" ||
 				echo "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" >> "$cpp"
 			echo "static-link: Qt plugin ${s#qt_static_plugin_} from $a" >&2
+			# Qt's SVG icon engine plugin class is QSvgIconPlugin
+			# (libqsvgicon.a), not QSvgIconEnginePlugin: with the
+			# wrong name this check failed CI #114 (plasma
+			# 6.8.4.30) deterministically even though the plugin
+			# was found and registered above. KF6's
+			# KIconEnginePlugin is not built here at all (the
+			# kiconthemes recipe disables it like on iOS), so
+			# QSvgIconPlugin is the SVG icon engine this shell
+			# gets; accept KIconEnginePlugin too if that changes.
 			case ${s#qt_static_plugin_} in
-			KIconEnginePlugin|QSvgIconEnginePlugin) svg_icon_engine=1 ;;
+			KIconEnginePlugin|QSvgIconPlugin|QSvgIconEnginePlugin) svg_icon_engine=1 ;;
 			esac
 		done
 	done
 done
 if [ "$svg_icon_engine" != 1 ]; then
-	echo "static-link: no SVG icon engine (KIconEnginePlugin/QSvgIconEnginePlugin) found; icon plugin dirs:" >&2
+	echo "static-link: no SVG icon engine (KIconEnginePlugin/QSvgIconPlugin) found; icon plugin dirs:" >&2
 	ls "$usr/plugins/kiconthemes6/iconengines" "$usr/plugins/iconengines" \
 		"$usr/lib/qt6/plugins/iconengines" "$usr/lib/qt6/plugins/imageformats" >&2 2>&1 || true
 	exit 1
