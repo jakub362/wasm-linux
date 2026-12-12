@@ -9,8 +9,11 @@ source="https://download.kde.org/stable/frameworks/6.32/kiconthemes-6.32.0.tar.x
 
 build() {
 	# Only the kiconfinder tool stays out. The KIconEnginePlugin
-	# module must be built: wl_kde turns MODULE into STATIC, it
-	# installs to <qtplugindir>/kiconthemes6/iconengines, and
+	# module must be built: wl_kde turns MODULE into STATIC. It
+	# installs to usr/lib/plugins/kf6/iconengines/ (confirmed by
+	# the CI #122 annotation 2026-12-12: KDE_INSTALL_PLUGINDIR is
+	# lib/plugins here and the namespace is kf6/iconengines, not
+	# upstream's <qtplugindir>/kiconthemes6/iconengines), and
 	# recipes/plasma/static-link.sh Q_IMPORT_PLUGINs it into
 	# plasmashell. Without it the panel icons stayed empty outlines
 	# through 6.8.4.31: Kirigami.Icon goes through
@@ -36,9 +39,14 @@ PY
 	wl_kde -DUSE_BreezeIcons=OFF
 	# Fail here, not after the plasma link, if the plugin archive
 	# did not land where static-link.sh scans for it.
-	ls "$WL_DEPS/usr/plugins/kiconthemes6/iconengines/"*.a \
-		"$WL_DEPS/usr/lib/qt6/plugins/kiconthemes6/iconengines/"*.a >/dev/null 2>&1 || {
-		echo "kiconthemes: KIconEnginePlugin archive not installed under kiconthemes6/iconengines" >&2
+	# Test the exact archive in each candidate dir: a multi-glob
+	# ls exits nonzero when any one dir is missing, even if the
+	# archive is present in another (that alone failed CI #122).
+	[ -f "$WL_DEPS/usr/lib/plugins/kf6/iconengines/libKIconEnginePlugin.a" ] || \
+	[ -f "$WL_DEPS/usr/plugins/kf6/iconengines/libKIconEnginePlugin.a" ] || \
+	[ -f "$WL_DEPS/usr/plugins/kiconthemes6/iconengines/libKIconEnginePlugin.a" ] || \
+	[ -f "$WL_DEPS/usr/lib/qt6/plugins/kiconthemes6/iconengines/libKIconEnginePlugin.a" ] || {
+		echo "kiconthemes: libKIconEnginePlugin.a not installed under kf6/iconengines or kiconthemes6/iconengines" >&2
 		find "$WL_DEPS/usr" -name '*IconEngine*' >&2
 		return 1
 	}
