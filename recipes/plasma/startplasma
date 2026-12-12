@@ -27,6 +27,19 @@ fi
 # under /usr/share; make the search path explicit instead of relying
 # on Qt's compiled-in defaults in the guest.
 export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# Seed the two config defaults the shell otherwise only gets from
+# the look-and-feel package once it is applied (which needs the
+# session machinery this build trims): the breeze icon theme for
+# KIconLoader (KIconEnginePlugin resolves QIcon::fromTheme through
+# it; see recipes/plasma/recipe) and the default Plasma theme for
+# KSvg's ImageSet (dialogs/background, widgets/background). Only
+# when the files do not exist yet; never overwrite a user config.
+if [ ! -f "$XDG_CONFIG_HOME/kdeglobals" ]; then
+	printf '[Icons]\nTheme=breeze\n' > "$XDG_CONFIG_HOME/kdeglobals"
+fi
+if [ ! -f "$XDG_CONFIG_HOME/plasmarc" ]; then
+	printf '[Theme]\nname=default\n' > "$XDG_CONFIG_HOME/plasmarc"
+fi
 # The KDE session variables go to plasmashell only, inside the command
 # startkwin runs: kwin_wayland must not inherit them. With
 # KDE_FULL_SESSION + KDE_SESSION_VERSION in its environment KWin dies at
