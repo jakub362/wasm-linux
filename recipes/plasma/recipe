@@ -5,7 +5,7 @@
 # look-and-feel, containments, applets, wallpapers and the Plasma theme.
 # startplasma runs it inside KWin on the Screen tab.
 name=plasma
-version=6.8.4.28
+version=6.8.4.29
 mode=native
 desc="KDE Plasma desktop (plasmashell in KWin); run: startplasma"
 depends="kwin,breeze-icons"
@@ -67,6 +67,21 @@ package() {
 	# org.kde.plasma.private.shell (widget explorer; shellprivate needs
 	# KNewStuff/KTextWidgets). Audit 2026-12-10: these are the only
 	# non-Qt modules missing from the Desktop.qml/Panel.qml import closure.
+	# The shipped qmldir files say "prefer :/qt/qml/<uri>/", so the
+	# engine loads each module's own QML (DialogBackground.qml,
+	# Kirigami controls, ...) from the plugin's Qt resource only and
+	# ignores the copies shipped here in usr/qml. When that resource
+	# registration is dropped by --gc-sections (hand-written and
+	# optional plugins, static-link.sh registers what it can find),
+	# the file is simply not found: 6.8.4.28 log "qrc:/qt/qml/org/
+	# kde/plasma/core/DialogBackground.qml: No such file or
+	# directory", sidePanel.margins null in Desktop.qml. Strip the
+	# prefer lines so the on-disk QML shipped in this package is
+	# authoritative; the C++ types still come from the linked-in
+	# plugins/registrars.
+	find "$pkgdir/usr/qml/org/kde" -name qmldir -exec sed -i '/^prefer :\/qt\/qml\//d' {} + || return 1
+	! grep -rq --include=qmldir '^prefer :/qt/qml/' "$pkgdir/usr/qml/org/kde" || { echo "plasma: qmldir prefer lines not stripped" >&2; return 1; }
+	[ -f "$pkgdir/usr/qml/org/kde/plasma/core/DialogBackground.qml" ] || { echo "plasma: DialogBackground.qml not shipped" >&2; return 1; }
 	cp -r "$recipedir/qml-stubs/org/kde/kcmutils" "$pkgdir/usr/qml/org/kde/" || return 1
 	mkdir -p "$pkgdir/usr/qml/org/kde/plasma/private" || return 1
 	cp -r "$recipedir/qml-stubs/org/kde/plasma/private/shell" "$pkgdir/usr/qml/org/kde/plasma/private/" || return 1
