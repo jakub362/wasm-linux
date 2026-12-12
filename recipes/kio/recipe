@@ -59,6 +59,17 @@ new = """    // Statically registered worker (see recipes/kio/recipe): its
         }
         auto *worker = new Worker(protocol);
         auto *thread = new WorkerThread(worker, factory, wireThreadConnection(worker));
+        // 6.8.4.31 test: the folder containment's listing died with
+        // "The process for the file protocol died unexpectedly" and
+        // no test.txt icon, while plasmashell stayed alive -- so
+        // the worker thread exited cleanly (or never ran), it did
+        // not crash the process. Log creation here and run()/exit
+        // in workerthread.cpp below so the next log distinguishes
+        // never-started from dispatchLoop-returned; a larger stack
+        // than the guest default also rules out the small-stack
+        // class for listDir/QMimeDatabase work in the thread.
+        thread->setStackSize(8 * 1024 * 1024);
+        qWarning() << "KIO static worker" << protocol << "starting thread" << thread;
         thread->start();
         worker->setWorkerThread(thread);
         return worker;
@@ -66,6 +77,29 @@ new = """    // Statically registered worker (see recipes/kio/recipe): its
 
     const QString _name = KProtocolInfo::exec(protocol);"""
 assert s.count(old) == 1, "Worker::createWorker changed"
+s = s.replace(old, new)
+open(p, "w").write(s)
+PY
+	python3 -I - <<'PY' || return 1
+p = "src/core/workerthread.cpp"
+s = open(p).read()
+old = """    qCDebug(KIO_CORE) << QThread::currentThreadId() << "Creating threaded worker";
+"""
+new = """    qCDebug(KIO_CORE) << QThread::currentThreadId() << "Creating threaded worker";
+    qWarning() << "KIO WorkerThread::run entered" << QThread::currentThreadId();
+"""
+assert s.count(old) == 1, "WorkerThread::run head changed"
+s = s.replace(old, new)
+old = """    base->dispatchLoop();
+
+    setWorker(nullptr); // before the actual deletion
+"""
+new = """    base->dispatchLoop();
+    qWarning() << "KIO WorkerThread dispatchLoop returned" << QThread::currentThreadId();
+
+    setWorker(nullptr); // before the actual deletion
+"""
+assert s.count(old) == 1, "WorkerThread::run tail changed"
 s = s.replace(old, new)
 open(p, "w").write(s)
 PY
