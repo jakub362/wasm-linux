@@ -5,7 +5,7 @@
 # look-and-feel, containments, applets, wallpapers and the Plasma theme.
 # startplasma runs it inside KWin on the Screen tab.
 name=plasma
-version=6.8.4.29
+version=6.8.4.30
 mode=native
 desc="KDE Plasma desktop (plasmashell in KWin); run: startplasma"
 depends="kwin,breeze-icons"
