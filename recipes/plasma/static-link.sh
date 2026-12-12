@@ -323,6 +323,56 @@ grep -q 'QStringLiteral("kio_file"), QStringLiteral("kf6/kio")' "$calls" || {
 	exit 1
 }
 
+# Qt plugins the shell needs at runtime but CMake does not import for
+# it: the icon engines and the image formats. KIconTheme::initTheme()
+# sets QIcon::setThemeName("KIconEngine") so that QIcon::fromTheme()
+# (Kirigami.Icon, i.e. every applet and folder-view icon) goes through
+# KF6IconThemes' KIconEnginePlugin (keys KIconEngine/svg/svgz, for
+# recoloring); upstream it is dlopened from
+# <qtplugindir>/kiconthemes6/iconengines, a directory the plugin loop
+# above never scanned (only kf6/* and plasma/* under usr/plugins, and
+# an allowlist under usr/lib/qt6/plugins), and Qt's own qsvgicon
+# engine under usr/lib/qt6/plugins/iconengines was not scanned either.
+# So the 6.8.4.28 panel rendered with two empty outline squares where
+# minimizeall/showdesktop should be: the breeze-icons theme and the
+# icon names (user-desktop-symbolic) were fine, no engine could turn
+# an .svg into a pixmap. Same class for imageformats (qsvg for
+# QImage/QML Image of .svg/.svgz, qjpeg/qwebp/... for previews).
+# Q_IMPORT_PLUGIN every archive in those directories under both
+# plugin roots; the hard check below fails the build if no SVG icon
+# engine was found, instead of shipping another icon-less panel.
+# KIconEnginePlugin is registered first (kiconthemes6 before
+# iconengines) so its svg key wins over qsvgicon's, as upstream's
+# library-path injection intends.
+svg_icon_engine=0
+for dir in "$usr/plugins/kiconthemes6/iconengines" \
+	"$usr/lib/qt6/plugins/kiconthemes6/iconengines" \
+	"$usr/plugins/iconengines" "$usr/lib/qt6/plugins/iconengines" \
+	"$usr/plugins/imageformats" "$usr/lib/qt6/plugins/imageformats"; do
+	[ -d "$dir" ] || continue
+	for a in "$dir"/*.a; do
+		[ -f "$a" ] || continue
+		for s in $("$nm" -g -C --defined-only "$a" 2>/dev/null |
+			awk '{print $NF}' | grep '^qt_static_plugin_' |
+			sed 's/()$//' | sort -u); do
+			case $s in *_factory) continue ;; esac
+			echo "$a" >> "$link"
+			grep -qx "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" "$cpp" ||
+				echo "Q_IMPORT_PLUGIN(${s#qt_static_plugin_})" >> "$cpp"
+			echo "static-link: Qt plugin ${s#qt_static_plugin_} from $a" >&2
+			case ${s#qt_static_plugin_} in
+			KIconEnginePlugin|QSvgIconEnginePlugin) svg_icon_engine=1 ;;
+			esac
+		done
+	done
+done
+if [ "$svg_icon_engine" != 1 ]; then
+	echo "static-link: no SVG icon engine (KIconEnginePlugin/QSvgIconEnginePlugin) found; icon plugin dirs:" >&2
+	ls "$usr/plugins/kiconthemes6/iconengines" "$usr/plugins/iconengines" \
+		"$usr/lib/qt6/plugins/iconengines" "$usr/lib/qt6/plugins/imageformats" >&2 2>&1 || true
+	exit 1
+fi
+
 # QML: the modules Plasma's QML (shells, look-and-feel, plasmoids, wallpapers,
 # layout templates) imports, with their dependencies.
 roots=""
@@ -455,6 +505,36 @@ for imp in json.load(open(imports)):
                 f.write(f"    {fn}();\n")
             print(f"static-link: {plugin} ({path}): hand-written plugin, "
                   f"registering types via {fn}()", file=sys.stderr)
+    # The module's own QML files (DialogBackground.qml in
+    # org.kde.plasma.core, every Kirigami control, ...) live in a Qt
+    # resource (qmldir "prefer :/qt/qml/<uri>/") whose registration
+    # object is unreferenced in the static archive/objects-Release,
+    # so --gc-sections drops it exactly like the embedded applet QML
+    # above: the 6.8.4.28 log had "qrc:/qt/qml/org/kde/plasma/core/
+    # DialogBackground.qml: No such file or directory" (and
+    # Desktop.qml's sidePanel.margins.top TypeError on the null
+    # DialogBackground), although DialogBackground.qml also ships as
+    # a file in usr/qml -- the prefer line makes the engine look in
+    # the qrc only. Discover qInitResources_* in the module archive
+    # and its init/resource objects and call it, for every module,
+    # not just the hand-written/optional ones. (The recipe also
+    # strips the prefer lines from the shipped qmldir files, so the
+    # on-disk QML is found even if a resource name ever differs.)
+    raw = ""
+    for cand in [archive] + sorted(objs):
+        raw += subprocess.run([nm, "-g", "--defined-only", cand],
+                              capture_output=True, text=True).stdout
+    for fn in sorted(set(re.findall(r"_Z\d+(qInitResources_\w+)v\b", raw)) |
+                     set(re.findall(r"\b(qInitResources_\w+)\b", raw))):
+        if fn in registered:
+            continue
+        registered.add(fn)
+        with open(cpp, "a") as f:
+            f.write(f"extern int {fn}();\n")
+        with open(calls, "a") as f:
+            f.write(f"    {fn}();\n")
+        print(f"static-link: {plugin} ({path}): registering QML "
+              f"resources via {fn}()", file=sys.stderr)
 # Modules Desktop.qml / the panel import transitively: if the scanner did
 # not see one (trimmed out of its recipe, stale staging), fail here instead
 # of shipping Error Starting Plasma (activityswitcher, 2026-12-10).
