@@ -8,8 +8,38 @@ makedepends="extra-cmake-modules kf6-host-tools qtbase karchive ki18n kwidgetsad
 source="https://download.kde.org/stable/frameworks/6.32/kiconthemes-6.32.0.tar.xz|1bd4fe3246af5527c136afc650703e5231b8b2de32ca1eac48fa310adece8db8"
 
 build() {
-	# The Qt icon engine plugin is a loadable module: leave it (and the
-	# kiconfinder tool) out, as on iOS. KDE code uses KIconLoader directly.
-	sed -i 's/^if(NOT IOS)$/if(FALSE)/' src/CMakeLists.txt || return 1
+	# Only the kiconfinder tool stays out. The KIconEnginePlugin
+	# module must be built: wl_kde turns MODULE into STATIC, it
+	# installs to <qtplugindir>/kiconthemes6/iconengines, and
+	# recipes/plasma/static-link.sh Q_IMPORT_PLUGINs it into
+	# plasmashell. Without it the panel icons stayed empty outlines
+	# through 6.8.4.31: Kirigami.Icon goes through
+	# QIcon::fromTheme(), which needs an icon engine plugin whose
+	# key matches the theme name ("KIconEngine", set in
+	# shell/main.cpp by recipes/plasma/recipe, mirroring
+	# KIconTheme::initTheme() with BreezeIcons). Qt's qsvgicon
+	# (keys svg/svgz only) can render an .svg file but cannot answer
+	# a theme lookup, and USE_BreezeIcons=OFF makes
+	# KIconTheme::initTheme() a no-op here, so nothing else sets
+	# the theme name either (no KDE platform theme plugin).
+	# src/CMakeLists.txt has three if(NOT IOS) blocks in order:
+	# kiconfinder, the plugin library, the plugin install. Disable
+	# only the first.
+	python3 -I - <<'PY' || return 1
+p = "src/CMakeLists.txt"
+s = open(p).read()
+assert s.count("if(NOT IOS)\n") == 3, "kiconthemes CMakeLists if(NOT IOS) count changed"
+s = s.replace("if(NOT IOS)\n", "if(FALSE) # kiconfinder tool only; KIconEnginePlugin below stays\n", 1)
+assert "add_library(KIconEnginePlugin MODULE" in s
+open(p, "w").write(s)
+PY
 	wl_kde -DUSE_BreezeIcons=OFF
+	# Fail here, not after the plasma link, if the plugin archive
+	# did not land where static-link.sh scans for it.
+	ls "$WL_DEPS/usr/plugins/kiconthemes6/iconengines/"*.a \
+		"$WL_DEPS/usr/lib/qt6/plugins/kiconthemes6/iconengines/"*.a >/dev/null 2>&1 || {
+		echo "kiconthemes: KIconEnginePlugin archive not installed under kiconthemes6/iconengines" >&2
+		find "$WL_DEPS/usr" -name '*IconEngine*' >&2
+		return 1
+	}
 }
