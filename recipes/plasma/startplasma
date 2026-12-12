@@ -15,6 +15,18 @@ appletsrc="$XDG_CONFIG_HOME/plasma-org.kde.plasma.desktop-appletsrc"
 if [ -f "$appletsrc" ] && grep -q 'wallpaperplugin=org.kde.color' "$appletsrc" && ! grep -q 'org.kde.panel' "$appletsrc"; then
 	mv "$appletsrc" "$appletsrc.bak-no-panel"
 fi
+# Profiles written before 6.8.4.29 can carry the hardcoded upstream
+# default wallpaperplugin=org.kde.image, a wallpaper package this
+# build does not ship ("Error loading the wallpaper, no valid
+# package loaded", no wallpaper item). Point them at the shipped
+# plain color wallpaper; libplasma's default is patched to match.
+if [ -f "$appletsrc" ] && grep -q 'wallpaperplugin=org.kde.image' "$appletsrc"; then
+	sed -i 's/wallpaperplugin=org.kde.image/wallpaperplugin=org.kde.color/' "$appletsrc"
+fi
+# Icon theme (breeze-icons package), Plasma packages and themes are
+# under /usr/share; make the search path explicit instead of relying
+# on Qt's compiled-in defaults in the guest.
+export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 # The KDE session variables go to plasmashell only, inside the command
 # startkwin runs: kwin_wayland must not inherit them. With
 # KDE_FULL_SESSION + KDE_SESSION_VERSION in its environment KWin dies at
