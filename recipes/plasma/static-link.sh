@@ -329,9 +329,14 @@ grep -q 'QStringLiteral("kio_file"), QStringLiteral("kf6/kio")' "$calls" || {
 # (Kirigami.Icon, i.e. every applet and folder-view icon) goes through
 # KF6IconThemes' KIconEnginePlugin (keys KIconEngine/svg/svgz, for
 # recoloring); upstream it is dlopened from
-# <qtplugindir>/kiconthemes6/iconengines, a directory the plugin loop
-# above never scanned (only kf6/* and plasma/* under usr/plugins, and
-# an allowlist under usr/lib/qt6/plugins), and Qt's own qsvgicon
+# <qtplugindir>/kiconthemes6/iconengines, but here it installs to
+# usr/lib/plugins/kf6/iconengines/libKIconEnginePlugin.a (confirmed
+# by the CI #122 annotation 2026-12-12; the 6.8.4.32 scan of
+# kiconthemes6/iconengines under both roots missed it and the
+# kiconthemes hard check failed the build). That directory is one
+# the plugin loop above never scanned (only kf6/* and plasma/*
+# under usr/plugins, and an allowlist under usr/lib/qt6/plugins),
+# and Qt's own qsvgicon
 # engine under usr/lib/qt6/plugins/iconengines was not scanned either.
 # So the 6.8.4.28 panel rendered with two empty outline squares where
 # minimizeall/showdesktop should be: the breeze-icons theme and the
@@ -341,11 +346,13 @@ grep -q 'QStringLiteral("kio_file"), QStringLiteral("kf6/kio")' "$calls" || {
 # Q_IMPORT_PLUGIN every archive in those directories under both
 # plugin roots; the hard check below fails the build if no SVG icon
 # engine was found, instead of shipping another icon-less panel.
-# KIconEnginePlugin is registered first (kiconthemes6 before
-# iconengines) so its svg key wins over qsvgicon's, as upstream's
+# KIconEnginePlugin is registered first (kf6/iconengines and
+# kiconthemes6 before iconengines) so its svg key wins over qsvgicon's, as upstream's
 # library-path injection intends.
 svg_icon_engine=0
-for dir in "$usr/plugins/kiconthemes6/iconengines" \
+for dir in "$usr/lib/plugins/kf6/iconengines" \
+	"$usr/plugins/kf6/iconengines" \
+	"$usr/plugins/kiconthemes6/iconengines" \
 	"$usr/lib/qt6/plugins/kiconthemes6/iconengines" \
 	"$usr/plugins/iconengines" "$usr/lib/qt6/plugins/iconengines" \
 	"$usr/plugins/imageformats" "$usr/lib/qt6/plugins/imageformats"; do
@@ -384,7 +391,8 @@ for dir in "$usr/plugins/kiconthemes6/iconengines" \
 done
 if [ "$svg_icon_engine" != 1 ]; then
 	echo "static-link: KIconEnginePlugin not found/registered (QIcon::fromTheme would return empty icons); icon plugin dirs:" >&2
-	ls "$usr/plugins/kiconthemes6/iconengines" "$usr/lib/qt6/plugins/kiconthemes6/iconengines" \
+	ls "$usr/lib/plugins/kf6/iconengines" "$usr/plugins/kf6/iconengines" \
+		"$usr/plugins/kiconthemes6/iconengines" "$usr/lib/qt6/plugins/kiconthemes6/iconengines" \
 		"$usr/plugins/iconengines" "$usr/lib/qt6/plugins/iconengines" \
 		"$usr/plugins/imageformats" "$usr/lib/qt6/plugins/imageformats" >&2 2>&1 || true
 	exit 1
