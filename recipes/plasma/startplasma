@@ -15,6 +15,18 @@ appletsrc="$XDG_CONFIG_HOME/plasma-org.kde.plasma.desktop-appletsrc"
 if [ -f "$appletsrc" ] && grep -q 'wallpaperplugin=org.kde.color' "$appletsrc" && ! grep -q 'org.kde.panel' "$appletsrc"; then
 	mv "$appletsrc" "$appletsrc.bak-no-panel"
 fi
+# Through 6.8.4.34 the default panel had only minimize-all and show
+# desktop; 6.8.4.35 builds the full upstream panel (Kickoff, pager,
+# task manager, tray, clock). The default layout only runs for a new
+# appletsrc, so set an old one aside once (marker file) to get the new
+# panel; later edits to the panel, clock removed or not, are kept.
+marker="$XDG_CONFIG_HOME/.wl-plasma-full-panel"
+if [ ! -f "$marker" ]; then
+	if [ -f "$appletsrc" ] && grep -q 'org.kde.panel' "$appletsrc" && ! grep -q 'org.kde.plasma.digitalclock' "$appletsrc"; then
+		mv "$appletsrc" "$appletsrc.bak-small-panel"
+	fi
+	: > "$marker"
+fi
 # Profiles written before 6.8.4.29 can carry the hardcoded upstream
 # default wallpaperplugin=org.kde.image, a wallpaper package this
 # build does not ship ("Error loading the wallpaper, no valid

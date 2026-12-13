@@ -5,11 +5,33 @@ name=plasma-workspace
 version=6.8.4
 kind=lib
 desc="KDE Plasma workspace: the Plasma shell"
-makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative qtsvg qtshadertools qcoro karchive kconfig kcoreaddons kcrash kdbusaddons kdeclarative kglobalaccel kguiaddons ki18n kiconthemes kidletime kitemmodels kio knotifications kpackage kservice solid kstatusnotifieritem ksvg kwidgetsaddons kwindowsystem kxmlgui kcolorscheme kirigami libplasma plasma-activities kwayland libkscreen layer-shell-qt plasma-wayland-protocols wayland libudev-zero screensaver-dbus-interface"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative qtsvg qtshadertools qcoro krunner plasma-activities-stats kjobwidgets karchive kconfig kcoreaddons kcrash kdbusaddons kdeclarative kglobalaccel kguiaddons ki18n kiconthemes kidletime kitemmodels kio knotifications kpackage kservice solid kstatusnotifieritem ksvg kwidgetsaddons kwindowsystem kxmlgui kcolorscheme kirigami libplasma plasma-activities kwayland libkscreen layer-shell-qt plasma-wayland-protocols wayland libudev-zero screensaver-dbus-interface"
 source="https://download.kde.org/stable/plasma/6.8.4/plasma-workspace-6.8.4.tar.xz|3e2038802b7317ffdd11d43282e92447dd8586bb564561b95e3273879d27f918"
+
+# QML sources of the embedded (plasma_add_applet) applets and containments:
+# their QML is only inside the archives' Qt resources, so recipes/plasma's
+# QML import scan (static-link.sh) reads these copies to find the QML
+# modules they import (6.8.4.35). Not shipped in any package.
+wl_applet_qml() {
+	dest="$WL_DEPS/usr/share/wl-applet-qml/plasma-workspace"
+	rm -rf "$dest" && mkdir -p "$dest" || return 1
+	find applets containmentactions -name '*.qml' -exec cp --parents {} "$dest/" \; || return 1
+	[ -n "$(find "$dest" -name '*.qml' | head -1)" ] || { echo "plasma-workspace: no applet QML copied" >&2; return 1; }
+}
 
 build() {
 	python3 -I "$recipedir/slim.py" || return 1
+	# Only this build's containment actions in staging: a stale archive
+	# from an earlier build (applauncher, dropped in 6.8.4.35) would be
+	# linked into plasmashell by static-link.sh.
+	rm -rf "$WL_DEPS/usr/plugins/plasma/containmentactions"
 	wl_kde -DWITH_X11=OFF -DWITH_X11_SESSION=OFF -DBUILD_GEOTIMEZONED=OFF -DBUILD_CAMERAINDICATOR=OFF \
-		-DGLIBC_LOCALE=OFF -DGLIBC_LOCALE_GEN=OFF
+		-DGLIBC_LOCALE=OFF -DGLIBC_LOCALE_GEN=OFF || return 1
+	wl_applet_qml || return 1
+	# The panel applets and containment actions the plasma recipe needs
+	# (6.8.4.35); fail here rather than in the plasmashell link.
+	for f in plugins/plasma/applets/org.kde.plasma.digitalclock.a plugins/plasma/applets/org.kde.plasma.systemtray.a \
+		plugins/plasma/containmentactions/liborg.kde.contextmenu.a lib/libsystemtray_static.a lib/libdbusmenuqt.a; do
+		[ -f "$WL_DEPS/usr/$f" ] || { echo "plasma-workspace: $f not installed; plugins:" >&2; find "$WL_DEPS/usr/plugins/plasma" -name '*.a' >&2; return 1; }
+	done
 }

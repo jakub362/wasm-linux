@@ -1,0 +1,16 @@
+# KDE Plasma activities statistics (recent and favorite apps/documents),
+# used by Kickoff/Kicker (favorites, recent) and the task manager
+# (recent documents in the context menu). Static; built with wl_kde
+# (pkg-build). Boost is only for its tests (BUILD_TESTING is off).
+# Without kactivitymanagerd (not built) the result sets are empty.
+name=plasma-activities-stats
+version=6.8.4
+kind=lib
+desc="KDE Plasma activities statistics library"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative kconfig plasma-activities"
+source="https://download.kde.org/stable/plasma/6.8.4/plasma-activities-stats-6.8.4.tar.xz|3b5b8f8e2812bfb8144fcb4fc00a4180b24586760e8d58b619a9daf3a4bbb594"
+
+build() {
+	wl_kde || return 1
+	[ -f "$WL_DEPS/usr/lib/libPlasmaActivitiesStats.a" ] || { echo "plasma-activities-stats: library not installed" >&2; return 1; }
+}

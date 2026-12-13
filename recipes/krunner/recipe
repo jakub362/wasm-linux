@@ -1,0 +1,15 @@
+# KDE runner framework (KRunner): the search backend of Kickoff/Kicker
+# (org.kde.plasma.private.kicker RunnerModel). Static; built with wl_kde
+# (pkg-build). Runner plugins are separate (plasma-workspace/runners,
+# not built yet), so searches return no matches, but the model works.
+name=krunner
+version=6.32.0
+kind=lib
+desc="KDE runner framework (KRunner)"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative kconfig kcoreaddons ki18n kitemmodels kwindowsystem"
+source="https://download.kde.org/stable/frameworks/6.32/krunner-6.32.0.tar.xz|5f9729b5f160fdf17c676b8dd1c5edad861576d4793c1a20cd0cb23ff9d2052b"
+
+build() {
+	wl_kde || return 1
+	[ -f "$WL_DEPS/usr/lib/libKF6Runner.a" ] || { echo "krunner: libKF6Runner.a not installed" >&2; return 1; }
+}

@@ -14,5 +14,39 @@ build() {
 	# Static: users link LayerShellQt's private dependencies too, so its CMake
 	# package has to find them.
 	sed -i 's/^find_dependency(Qt6Gui "@QT_MIN_VERSION@")$/&\nfind_dependency(Qt6WaylandClientPrivate "@QT_MIN_VERSION@")\nfind_dependency(Wayland COMPONENTS Client)\nfind_dependency(PkgConfig)\npkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)/' LayerShellQtConfig.cmake.in || return 1
+	# Popups of panels/desktop windows (plasma 6.8.4.35): attachPopup()
+	# gets the xdg_popup out of QWaylandShellSurface::surfaceRole() with
+	# std::any_cast<::xdg_popup *>. xdg_popup is an opaque (incomplete)
+	# struct, and the type_info of a pointer to an incomplete type has
+	# internal linkage, so Qt's object file and this one each have their
+	# own; libc++ compares type_info by address (Qt upstream on Linux
+	# uses libstdc++, which compares names), so the cast always failed:
+	# "layershellqt: Cannot attach popup of unknown type", then KWin
+	# killed plasmashell's connection ("no xdg_popup parent surface has
+	# been specified", Protocol error) on the first right-click menu.
+	# Fall back to comparing the type names and reading the pointer
+	# straight from libc++'s std::any (handler pointer, then the small
+	# buffer holding the value).
+	python3 -I - <<'PY' || return 1
+p = "src/qwaylandlayersurface.cpp"
+s = open(p).read()
+old = "    if (auto role = std::any_cast<::xdg_popup *>(&anyRole)) {\n        get_popup(*role);\n"
+new = """    ::xdg_popup *const *role = std::any_cast<::xdg_popup *>(&anyRole);
+    ::xdg_popup *fallbackRole = nullptr;
+#ifdef _LIBCPP_VERSION
+    if (!role && anyRole.has_value() && std::strcmp(anyRole.type().name(), typeid(::xdg_popup *).name()) == 0) {
+        static_assert(sizeof(std::any) >= 2 * sizeof(void *), "unexpected libc++ std::any layout");
+        std::memcpy(&fallbackRole, reinterpret_cast<const char *>(&anyRole) + sizeof(void *), sizeof(fallbackRole));
+        role = &fallbackRole;
+    }
+#endif
+    if (role) {
+        get_popup(*role);
+"""
+assert s.count(old) == 1, "attachPopup changed"
+s = s.replace(old, new)
+s = s.replace("#include <QGuiApplication>\n", "#include <QGuiApplication>\n\n#include <cstring>\n#include <typeinfo>\n", 1)
+open(p, "w").write(s)
+PY
 	wl_kde
 }

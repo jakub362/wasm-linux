@@ -26,7 +26,24 @@ def edit(path, pairs):
 # libtaskmanager: org.kde.plasma.activityswitcher (plasma-desktop) links
 # PW::LibTaskManager, and Desktop.qml imports that module, so the shell
 # cannot load without it (Error Starting Plasma, 2026-12-10).
-KEEP = ["libkworkspace", "libtaskmanager", "components", "shell", "plasma-windowed", "lookandfeel", "wallpapers"]
+# Since plasma 6.8.4.35 also the panel's default applets and the desktop
+# context menu (the whole default layout, not just showdesktop/minimizeall):
+# - containmentactions: org.kde.contextmenu (right click on the desktop and
+#   panel), org.kde.paste (middle click), switchdesktop/switchwindow/
+#   switchactivity/applauncher. Without them plasmashell logged "Cannot
+#   load 'plasma/containmentactions/org.kde.contextmenu' into a statically
+#   linked Qt library" and right click did nothing.
+# - applets: kicker (org.kde.plasma.private.kicker, the backend of
+#   plasma-desktop's Kickoff), digital-clock (+ libclock's
+#   org.kde.plasma.clock), systemtray (+ libdbusmenuqt), the margins
+#   separator. libkmpris is org.kde.plasma.private.mpris (task manager
+#   media controls).
+# - menu: the XDG applications menu (plasma-applications.menu, the
+#   category .directory files) that Kickoff's application list is
+#   built from (KServiceGroup).
+KEEP = ["libkworkspace", "libtaskmanager", "libdbusmenuqt", "libclock", "libkmpris",
+        "components", "shell", "plasma-windowed", "lookandfeel", "wallpapers",
+        "containmentactions", "applets", "menu"]
 
 edit("CMakeLists.txt", [
     # No Qt Location/Positioning here (only the weather and night light parts use them).
@@ -36,9 +53,12 @@ edit("CMakeLists.txt", [
      "find_package(KF6 ${KF6_MIN_VERSION} REQUIRED COMPONENTS\n"
      "                    Archive Config CoreAddons Crash DBusAddons Declarative GlobalAccel GuiAddons\n"
      "                    I18n IconThemes IdleTime ItemModels KIO Notifications Package Service Solid\n"
-     "                    StatusNotifierItem Svg WidgetsAddons WindowSystem XmlGui ColorScheme)"),
-    ("find_package(PlasmaActivitiesStats ${PROJECT_DEP_VERSION} REQUIRED)",
-     "find_package(PlasmaActivitiesStats ${PROJECT_DEP_VERSION})"),
+     "                    StatusNotifierItem Svg WidgetsAddons WindowSystem XmlGui ColorScheme\n"
+     # kicker (Kickoff's backend): KRunner, KIO file widgets; systemtray: JobWidgets;
+     # (digital clock: KF6::I18nLocaleData comes with KF6I18n.)
+     "                    Runner JobWidgets)"),
+    # PlasmaActivitiesStats stays REQUIRED: kicker and plasma-desktop's task
+    # manager link it (recipes/plasma-activities-stats, since 6.8.4.35).
     ("find_package(KWinDBusInterface CONFIG REQUIRED)", "find_package(KWinDBusInterface CONFIG)"),
     ("find_package(KNightTime ${PROJECT_DEP_VERSION} CONFIG REQUIRED)", "find_package(KNightTime ${PROJECT_DEP_VERSION} CONFIG)"),
     ("find_package(Union ${PROJECT_DEP_VERSION} CONFIG REQUIRED)", "find_package(Union ${PROJECT_DEP_VERSION} CONFIG)"),
@@ -103,3 +123,109 @@ edit("shell/desktopview.cpp", [("#include <QOpenGLShaderProgram>\n", "")])
 edit("shell/panelview.cpp", [("#include <QOpenGLContext>\n#include <QOpenGLFunctions>\n", "")])
 # Unused include of an X11-only KWindowSystem header (KWindowSystem is built without X11).
 edit("shell/desktopview.cpp", [("#include <KStartupInfo>\n", "")])
+
+
+# --- Panel applets and containment actions (plasma 6.8.4.35) ---------------
+
+# Only the applets the default panel layout uses (plus kicker, Kickoff's
+# backend plugin); the others need notifications, PipeWire, KSysGuard, ...
+with open("applets/CMakeLists.txt", "w") as f:
+    f.write("add_subdirectory(kicker)\n"
+            "add_subdirectory(digital-clock)\n"
+            "add_subdirectory(systemtray)\n"
+            "add_subdirectory(margins-separator)\n")
+
+# Static: systemtray_static and dbusmenuqt are internal static libraries
+# that the org.kde.plasma.systemtray archive and its QML plugin reference.
+# Upstream they end up inside the plugin .so; here plasmashell links the
+# installed archives (recipes/plasma/static-link.sh links every
+# usr/lib/lib*.a as a fallback), so install them too.
+edit("applets/systemtray/CMakeLists.txt", [
+    ("set_property(TARGET systemtray_static PROPERTY POSITION_INDEPENDENT_CODE ON)\n",
+     "set_property(TARGET systemtray_static PROPERTY POSITION_INDEPENDENT_CODE ON)\n"
+     "install(TARGETS systemtray_static DESTINATION ${KDE_INSTALL_LIBDIR})\n"),
+])
+edit("libdbusmenuqt/CMakeLists.txt", [
+    ("add_subdirectory(test)\n", "install(TARGETS dbusmenuqt DESTINATION ${KDE_INSTALL_LIBDIR})\n"),
+])
+# libkmpris: the library and its QML module, not the kded module (no KDED here).
+edit("libkmpris/CMakeLists.txt", [("add_subdirectory(kded)\n", "")])
+
+# Digital clock without ICU (no ICU recipe; Qt is built without it): ICU
+# only localizes the city part of time zone names in the time zone list
+# (TimeZonesI18n::i18nCity). Use the IANA id's city ("America/New_York" ->
+# "New York") instead.
+edit("applets/digital-clock/plugin/CMakeLists.txt", [("        ICU::i18n\n        ICU::uc\n", "")])
+edit("applets/digital-clock/plugin/timezonesi18n.h", [
+    ("#include <unicode/tznames.h>\n", ""),
+    ("    QScopedPointer<icu::TimeZoneNames> m_tzNames;\n", ""),
+])
+edit("applets/digital-clock/plugin/timezonesi18n.cpp", [
+    ("#include <unicode/localebuilder.h>\n", ""),
+    (re.compile(r"    if \(!m_tzNames\) \{\n        return timezoneId;\n    \}\n\n    icu::UnicodeString result;.*?\n\}\n", re.S),
+     "    // Wasm Linux: no ICU; the IANA id's last part is the city.\n"
+     "    QString city = timezoneId.section(QLatin1Char('/'), -1);\n"
+     "    city.replace(QLatin1Char('_'), QLatin1Char(' '));\n"
+     "    return city.isEmpty() ? timezoneId : city;\n}\n"),
+    (re.compile(r"\n    const auto locale = icu::Locale\(.*?\n    \}\n", re.S), "\n"),
+])
+
+# kicker includes <KX11Extras> for X11-only calls behind
+# KWindowSystem::isPlatformX11(); that header is only generated with
+# KWINDOWSYSTEM_X11=ON (same as switcherbackend.cpp in plasma-desktop).
+for f in ("applets/kicker/dashboardwindow.cpp", "applets/kicker/windowsystem.cpp"):
+    edit(f, [
+        ("#include <KX11Extras>\n", ""),
+        (re.compile(r"KX11Extras::\w+\([^;]*\);"), "(void)0; /* X11 only (KX11Extras), not built */"),
+    ])
+
+# One program, one namespace (6.8.4.35). plasmashell links every plugin
+# into one module, and a class defined differently in two plugins is an
+# ODR clash: static-link.sh renames the second copy's strong symbols, but
+# the vtable is a weak symbol the linker picks once, so objects of one
+# class get the other class's virtual functions. The local 6.8.4.35 test
+# showed it: the digital clock's TimeZoneUtils singleton answered with
+# the time zone selector's TimeZoneUtils metaobject ("Property
+# 'sortedTimeZones' of object TimeZoneUtils is not a function"). Rename
+# the clashing classes in the code added here (QML names unchanged):
+# - digital-clock's TimeZoneUtils (vs components/timezoneselector's),
+# - kicker's WheelInterceptor (vs plasma-desktop's folder plugin's),
+# - kicker's WindowSystem (vs KWindowSystem's Wayland platform plugin's).
+# static-link.sh now fails the build on any other such clash.
+def rename_class(files, old, new):
+    for f in files:
+        edit(f, [(re.compile(r"\b" + old + r"\b"), new)])
+    edit(files[0], [("    QML_ELEMENT\n", f"    QML_NAMED_ELEMENT({old})\n")])
+
+edit("applets/digital-clock/plugin/timezonemodel.h", [
+    ("class TimeZoneUtils : public QObject\n{\n    Q_OBJECT\n    QML_ELEMENT\n",
+     "class DigitalClockTimeZoneUtils : public QObject\n{\n    Q_OBJECT\n    QML_NAMED_ELEMENT(TimeZoneUtils)\n"),
+])
+edit("applets/digital-clock/plugin/timezonemodel.cpp", [
+    ("QStringList TimeZoneUtils::sortedTimeZones", "QStringList DigitalClockTimeZoneUtils::sortedTimeZones"),
+])
+rename_class(["applets/kicker/wheelinterceptor.h", "applets/kicker/wheelinterceptor.cpp"],
+             "WheelInterceptor", "KickerWheelInterceptor")
+rename_class(["applets/kicker/windowsystem.h", "applets/kicker/windowsystem.cpp"],
+             "WindowSystem", "KickerWindowSystem")
+
+# The applauncher containment action's class AppLauncher clashes with
+# plasma-desktop's folder plugin's AppLauncher (the desktop's "open URL"
+# singleton) the same way; it is not in the default mouse config, so
+# leave it out instead.
+edit("containmentactions/CMakeLists.txt", [("add_subdirectory(applauncher)\n", "")])
+
+# systemtray and libkmpris generate OrgFreedesktopDBusPropertiesInterface
+# from their copy of org.freedesktop.DBus.Properties.xml; KIOGui
+# generates a different class of the same name. Give theirs another name
+# (one macro for every source of the two targets, moc output included).
+edit("applets/systemtray/CMakeLists.txt", [
+    ("set_property(TARGET systemtray_static PROPERTY POSITION_INDEPENDENT_CODE ON)\n",
+     "set_property(TARGET systemtray_static PROPERTY POSITION_INDEPENDENT_CODE ON)\n"
+     "target_compile_definitions(systemtray_static PUBLIC OrgFreedesktopDBusPropertiesInterface=PwOrgFreedesktopDBusPropertiesInterface)\n"),
+])
+edit("libkmpris/CMakeLists.txt", [
+    ("add_library(kmpris SHARED ${libkmpris_SRCS})\n",
+     "add_library(kmpris SHARED ${libkmpris_SRCS})\n"
+     "target_compile_definitions(kmpris PRIVATE OrgFreedesktopDBusPropertiesInterface=PwOrgFreedesktopDBusPropertiesInterface)\n"),
+])

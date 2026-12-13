@@ -5,10 +5,25 @@ name=plasma-desktop
 version=6.8.4
 kind=lib
 desc="KDE Plasma desktop: shell package, desktop and panel"
-makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative qtsvg qtshadertools qt5compat kconfig kcoreaddons kcrash kdbusaddons kglobalaccel kguiaddons ki18n kiconthemes kio knotifications kpackage kcodecs ksvg kwidgetsaddons kxmlgui kirigami libplasma plasma-activities plasma-workspace xkbcommon"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative qtsvg qtshadertools qt5compat kconfig kcoreaddons kcrash kdbusaddons kglobalaccel kguiaddons ki18n kiconthemes kio knotifications kpackage kcodecs ksvg kwidgetsaddons kxmlgui kirigami libplasma plasma-activities plasma-activities-stats krunner kitemmodels kservice plasma-workspace xkbcommon"
 source="https://download.kde.org/stable/plasma/6.8.4/plasma-desktop-6.8.4.tar.xz|b97fd9e0d7dc188b3f1f52bc09ac2896d07c0f69dfe445789fae29ffce83b910"
+
+# QML sources of the embedded (plasma_add_applet) applets and containments:
+# their QML is only inside the archives' Qt resources, so recipes/plasma's
+# QML import scan (static-link.sh) reads these copies to find the QML
+# modules they import (6.8.4.35). Not shipped in any package.
+wl_applet_qml() {
+	dest="$WL_DEPS/usr/share/wl-applet-qml/plasma-desktop"
+	rm -rf "$dest" && mkdir -p "$dest" || return 1
+	find applets containments -name '*.qml' -exec cp --parents {} "$dest/" \; || return 1
+	[ -n "$(find "$dest" -name '*.qml' | head -1)" ] || { echo "plasma-desktop: no applet QML copied" >&2; return 1; }
+}
 
 build() {
 	python3 -I "$recipedir/slim.py" || return 1
-	wl_kde -DBUILD_KCM_TABLET=OFF -DINSTALL_SDDM_THEME=OFF -DBUILD_DOC=OFF
+	wl_kde -DBUILD_KCM_TABLET=OFF -DINSTALL_SDDM_THEME=OFF -DBUILD_DOC=OFF || return 1
+	wl_applet_qml || return 1
+	for f in org.kde.plasma.kickoff.a org.kde.plasma.taskmanager.a org.kde.plasma.pager.a; do
+		[ -f "$WL_DEPS/usr/plugins/plasma/applets/$f" ] || { echo "plasma-desktop: applet $f not installed; applets:" >&2; ls "$WL_DEPS/usr/plugins/plasma/applets" >&2; return 1; }
+	done
 }

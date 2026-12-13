@@ -5,7 +5,7 @@
 # look-and-feel, containments, applets, wallpapers and the Plasma theme.
 # startplasma runs it inside KWin on the Screen tab.
 name=plasma
-version=6.8.4.34
+version=6.8.4.35
 mode=native
 desc="KDE Plasma desktop (plasmashell in KWin); run: startplasma"
 depends="kwin,breeze-icons"
@@ -124,9 +124,6 @@ package() {
 	# - the look-and-feel layout sets wallpaperPlugin org.kde.image,
 	#   but the image wallpaper is trimmed (needs KNightTime); the
 	#   plain color wallpaper is shipped, use it.
-	# - the default panel layout adds kickoff/pager/icontasks/
-	#   systemtray/digitalclock, all trimmed out of plasma-desktop/
-	#   plasma-workspace; add only the shipped applets instead.
 	# - the desktop containment defaults to desktop:/, whose KIO
 	#   worker is in kio-extras (not built); show ~/Desktop instead
 	#   (startplasma creates it).
@@ -146,16 +143,27 @@ package() {
 	done
 	! grep -rq "org.kde.image" "$pkgdir/usr/share/plasma/shells/org.kde.plasma.desktop/contents/main.js" || { echo "plasma: shell main.js wallpaper not patched" >&2; return 1; }
 	layout="$pkgdir/usr/share/plasma/layout-templates/org.kde.plasma.desktop.defaultPanel/contents/layout.js"
-	sed -i -e '/addWidget("org.kde.plasma.kickoff")/d' \
-		-e '/addWidget("org.kde.plasma.pager")/d' \
-		-e '/addWidget("org.kde.plasma.icontasks")/d' \
-		-e '/addWidget("org.kde.plasma.marginsseparator")/d' \
-		-e '/addWidget("org.kde.plasma.kimpanel")/d' \
-		-e '/addWidget("org.kde.plasma.systemtray")/d' \
-		-e '/addWidget("org.kde.plasma.digitalclock")/d' \
-		-e 's/addWidget("org.kde.plasma.showdesktop")/addWidget("org.kde.plasma.minimizeall")\npanel.addWidget("org.kde.plasma.showdesktop")/' \
-		"$layout" || return 1
-	grep -q 'addWidget("org.kde.plasma.showdesktop")' "$layout" && grep -q 'addWidget("org.kde.plasma.minimizeall")' "$layout" || { echo "plasma: default panel layout not patched" >&2; return 1; }
+	# Since 6.8.4.35 the default panel is upstream's again: Kickoff, pager,
+	# icontasks, margins separator, system tray, digital clock, show
+	# desktop (6.8.4.24-.34 had only minimizeall + showdesktop, the rest
+	# was trimmed). Drop an applet from the layout only if this build
+	# does not have it (an embedded applet archive or a KPackage), so a
+	# recipe that stops building one gives a smaller panel, not an
+	# "unknown widget" placeholder; kimpanel (input methods) is never
+	# built. The hard check below fails the build if the core ones are
+	# missing.
+	sed -i -e '/addWidget("org.kde.plasma.kimpanel")/d' "$layout" || return 1
+	for id in org.kde.plasma.kickoff org.kde.plasma.pager org.kde.plasma.icontasks \
+		org.kde.plasma.marginsseparator org.kde.plasma.systemtray org.kde.plasma.digitalclock \
+		org.kde.plasma.showdesktop; do
+		[ -f "$WL_DEPS/usr/plugins/plasma/applets/$id.a" ] && continue
+		[ -f "$pkgdir/usr/share/plasma/plasmoids/$id/metadata.json" ] && continue
+		echo "plasma: applet $id not built, dropped from the default panel" >&2
+		sed -i "/addWidget(\"$id\")/d" "$layout" || return 1
+	done
+	for id in org.kde.plasma.kickoff org.kde.plasma.icontasks org.kde.plasma.digitalclock org.kde.plasma.systemtray org.kde.plasma.showdesktop; do
+		grep -q "addWidget(\"$id\")" "$layout" || { echo "plasma: default panel layout lacks $id" >&2; return 1; }
+	done
 	# The upstream defaults (floating panel, adaptive opacity) make
 	# the panel background translucent over the wallpaper and its
 	# only applets are icon-only (their icons come from the
@@ -168,6 +176,14 @@ package() {
 	sed -i -E 's|<default>[[:space:]]*desktop:/[[:space:]]*</default>|<default>file:///root/Desktop</default>|' \
 		"$pkgdir/usr/share/plasma/plasmoids/org.kde.desktopcontainment/contents/config/main.xml" || return 1
 	grep -q 'file:///root/Desktop' "$pkgdir/usr/share/plasma/plasmoids/org.kde.desktopcontainment/contents/config/main.xml" || { echo "plasma: desktop url default not patched" >&2; return 1; }
+	# The XDG applications menu for Kickoff (plasma-workspace's menu/,
+	# 6.8.4.35); installed under etc/ or usr/etc/ depending on how
+	# KDEInstallDirs resolves the sysconf dir for prefix /usr.
+	for d in "$WL_DEPS/etc/xdg/menus" "$WL_DEPS/usr/etc/xdg/menus"; do
+		[ -d "$d" ] || continue
+		mkdir -p "$pkgdir/etc/xdg" && cp -r "$d" "$pkgdir/etc/xdg/" || return 1
+	done
+	[ -d "$WL_DEPS/usr/share/desktop-directories" ] && { cp -r "$WL_DEPS/usr/share/desktop-directories" "$pkgdir/usr/share/" || return 1; }
 	[ -d "$WL_DEPS/usr/share/knotifications6" ] && cp -r "$WL_DEPS/usr/share/knotifications6" "$pkgdir/usr/share/"
 	true
 }

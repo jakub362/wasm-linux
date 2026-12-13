@@ -400,8 +400,17 @@ fi
 
 # QML: the modules Plasma's QML (shells, look-and-feel, plasmoids, wallpapers,
 # layout templates) imports, with their dependencies.
+# Plus usr/share/wl-applet-qml: the QML sources of the embedded
+# (plasma_add_applet) applets and containments, copied there by the
+# plasma-workspace and plasma-desktop recipes (6.8.4.35). Their QML is
+# only in the archives' Qt resources, so the scanner never saw what
+# Kickoff (org.kde.plasma.private.kicker), the digital clock
+# (org.kde.plasma.private.digitalclock, org.kde.plasma.clock, the
+# calendar), the system tray (org.kde.plasma.private.systemtray) or the
+# task manager (org.kde.plasma.private.mpris) import, and their plugins
+# would not be linked at all.
 roots=""
-for d in "$usr/share/plasma" "$usr/qml/org/kde"; do
+for d in "$usr/share/plasma" "$usr/qml/org/kde" "$usr/share/wl-applet-qml"; do
 	[ -d "$d" ] && roots="$roots -rootPath $d"
 done
 "$WL_HOST/qt6/libexec/qmlimportscanner" $roots -importPath "$usr/qml" > "$out/qml-imports.json"
@@ -517,7 +526,23 @@ for imp in json.load(open(imports)):
     # ksvg's plugin name also collides with plasma.core's
     # (both corebindingsplugin), so do not rely on the lookup at all:
     # register the types explicitly, like the hand-written plugins.
-    if classname and (classname not in names or optional_plugin):
+    # Third case (6.8.4.35): a hand-written legacy QQmlExtensionPlugin
+    # whose registerTypes() registers only its own extras and never
+    # references the generated qml_register_types_<uri>() (Kirigami's
+    # plugins keep a "volatile registration" reference, KCoreAddons'
+    # does not). Upstream the generated registration still runs from a
+    # static initializer; here nothing calls it, so the module's
+    # QML_ELEMENT types are missing: Kickoff's Header.qml failed with
+    # "KCoreAddons.KUser is not a type". Check the member that defines
+    # the plugin class for a reference to the registration.
+    def plugin_member_registers(archive, names):
+        raw = subprocess.run([nm, archive], capture_output=True, text=True).stdout
+        for member in re.split(r"\n(?=\S[^\n]*:\n)", raw):
+            if any(f"qt_static_plugin_{n}" in member for n in names):
+                return "qml_register_types_" in member
+        return True
+    if classname and (classname not in names or optional_plugin or
+                      not plugin_member_registers(archive, names)):
         raw = subprocess.run([nm, "-g", "--defined-only", archive],
                              capture_output=True, text=True).stdout
         for fn in sorted(set(re.findall(r"_Z\d+(qml_register_types_\w+)v\b", raw))):
@@ -572,13 +597,43 @@ for required in ("org/kde/plasma/activityswitcher", "org/kde/ksvg",
                  # scanner never sees the imports (6.8.4.27). They are
                  # in the closure via the shell/desktop QML today;
                  # fail loudly if that ever stops being true.
-                 "org/kde/draganddrop", "org/kde/plasma/extras"):
+                 "org/kde/draganddrop", "org/kde/plasma/extras",
+                 # The default panel's applets (6.8.4.35), found through
+                 # usr/share/wl-applet-qml: Kickoff's backend, the
+                 # clock's plugins, the task manager's media controls.
+                 # (The system tray's QML imports no module of its own;
+                 # its C++ comes with org.kde.plasma.systemtray.a.)
+                 "org/kde/plasma/private/kicker",
+                 "org/kde/plasma/private/digitalclock", "org/kde/plasma/clock",
+                 "org/kde/plasma/private/mpris"):
     if not any(p.endswith("/" + required) for p in seen):
         sys.exit(f"static-link: required QML module {required} not in scanner imports")
 with open(link, "a") as f:
     f.write("".join(p + "\n" for p in files))
 print(f"static-link: {len(seen)} QML modules", file=sys.stderr)
 PY
+
+# Qt Quick Controls style images (6.8.4.35). Plasma's menus and
+# controls fall back to the Fusion style (no qqc2-desktop-style here),
+# and Fusion's images (arrow.png, checkmark.png, ...) are a Qt resource
+# in the backing library libQt6QuickControls2Fusion.a
+# (qtquickcontrols2fusionstyle.qrc), not in the QML plugin archive the
+# scanner registers above. Upstream a static initializer in that object
+# registers it; here it is unreferenced and dropped, so plasmashell
+# logged "QML ColorImage: Cannot open: qrc:/qt-project.org/imports/
+# QtQuick/Controls/Fusion/images/arrow.png" (menu arrows and check
+# marks missing). Call the style image resource inits explicitly.
+for a in "$usr/lib/libQt6QuickControls2Basic.a" "$usr/lib/libQt6QuickControls2Fusion.a"; do
+	[ -f "$a" ] || continue
+	for sym in $("$nm" -g --defined-only "$a" 2>/dev/null | awk '{print $NF}' |
+		grep -E '^_Z[0-9]+qInitResources_qtquickcontrols2[a-z]+stylev$' | sort -u); do
+		fn=$(printf '%s' "$sym" | sed -E 's/^_Z[0-9]+//; s/v$//')
+		grep -qx "    $fn();" "$calls" && continue
+		echo "static-link: registering Qt Quick Controls style resources $fn() from ${a##*/}" >&2
+		echo "extern int $fn();" >> "$cpp"
+		echo "    $fn();" >> "$calls"
+	done
+done
 
 # Everything else the plugins need comes from the static libraries.
 # (The duplicate category() between KF6KIOWidgets and
@@ -675,6 +730,39 @@ for i, syms in enumerate(per_file):
                                 not is_lib(files[keeper_strong[s]]))):
             keeper_strong[s] = i
 
+# ODR guard (6.8.4.35). Renaming is only safe when the two definitions are
+# the same code (a moc'd D-Bus interface generated in two libraries, the
+# same source in two targets). Two *different* classes with one name are
+# not fixed by renaming: their vtables are weak, the linker keeps one, and
+# objects of one class run the other's virtual functions (6.8.4.35 local
+# test: the digital clock's TimeZoneUtils answered with the time zone
+# selector's metaobject). Detect that class of bug for every QObject
+# class (a duplicated staticMetaObject) by comparing the strong member
+# symbols each file defines, and fail the build; the fix is a rename at
+# the source (recipes/plasma-workspace/slim.py has examples).
+# OrgKdeKIOFuseVFSInterface: KIOCore/KIOGui/KCoreAddons each generate a
+# slightly different interface class; it predates this check, the shell
+# never calls it, so it is allowed.
+ODR_ALLOWED = {"OrgKdeKIOFuseVFSInterface"}
+def qobject_class(sym):
+    m = re.match(r"^_ZN((?:\d+[A-Za-z_]\w*?)+?)16staticMetaObjectE$", sym)
+    if not m:
+        return None
+    segs, rest = [], m.group(1)
+    while rest:
+        n = re.match(r"^(\d+)", rest)
+        if not n:
+            return None
+        k = int(n.group(1)); name = rest[len(n.group(1)):len(n.group(1)) + k]
+        if len(name) != k:
+            return None
+        segs.append(f"{k}{name}"); rest = rest[len(n.group(1)) + k:]
+    return "".join(segs)
+def strong_members(i, prefix):
+    return frozenset(s for s, t in per_file[i].items()
+                     if t & STRONG and (s.startswith("_ZN" + prefix) or s.startswith("_ZNK" + prefix)))
+odr_clashes = []
+
 result, renamed, failed, left_to_linker = [], 0, [], 0
 for i, path in enumerate(files):
     dups = []
@@ -689,6 +777,14 @@ for i, path in enumerate(files):
             # Weak/common here, or only weak/common before this strong
             # definition: the linker resolves it without renaming.
             left_to_linker += 1
+    for s in dups:
+        cls = qobject_class(s)
+        if not cls:
+            continue
+        k = keeper_strong[s]
+        name = re.sub(r"\d+", "::", cls).strip(":")
+        if strong_members(k, cls) != strong_members(i, cls) and name not in ODR_ALLOWED:
+            odr_clashes.append(f"{name} ({os.path.basename(files[k])} vs {os.path.basename(path)})")
     dups.sort(key=lambda s: (-len(s), s))
     if not dups:
         result.append(path); continue
@@ -719,6 +815,9 @@ for i, path in enumerate(files):
     copy = os.path.join(out, f"dedup-{i}-" + os.path.basename(path))
     open(copy, "wb").write(data)
     result.append(copy)
+if odr_clashes:
+    sys.exit("static-link: different classes with the same name linked into one program "
+             "(vtables would mix; rename one at the source): " + "; ".join(odr_clashes))
 if failed:
     sys.exit(f"static-link: {len(failed)} duplicate symbols could not be renamed: "
              + ", ".join(failed))
