@@ -1,6 +1,8 @@
 // Plasma debugging: boot, install plasma, seed files, start Plasma, wait, dump logs + screenshot.
 //   node plasma-probe.mjs [url] [seconds]
 // Env: PREP="shell cmds before startplasma", VM_ENV="NAME=value ..." (for plasmashell via startplasma),
+//      MID="cmd" MID_AT=s (MID_FG=1: wait for it and print its output), CLICKS="right:x,y;left:x,y",
+//      LOG_TIMEOUT=ms,
 //      SHOT=path.png, AFTER="shell cmds after the wait", LOG_LINES=n
 import puppeteer from "puppeteer-core";
 const url = process.argv[2] || "http://127.0.0.1:8000/";
@@ -40,9 +42,14 @@ t0 = Date.now();
 await run(`${process.env.VM_ENV ? "env " + process.env.VM_ENV + " " : ""}startplasma > /tmp/sp.log 2>&1 &`, 10000);
 const shots = (process.env.SHOTS || "").split(",").filter(Boolean).map(Number);
 let si = 0;
+let midDone = !process.env.MID;
 while (Date.now() - t0 < secs * 1000) {
   await sleep(5000);
   const el = (Date.now() - t0) / 1000;
+  // MID="cmd" MID_AT=seconds: run a shell command during the session (e.g. open a window)
+  if (!midDone && el >= Number(process.env.MID_AT || 150)) { midDone = true;
+    const fg = !!process.env.MID_FG;
+    console.log("mid: " + (await run(process.env.MID + (fg ? "" : " &"), fg ? 120000 : 15000)).trim().slice(fg ? -20000 : -300)); }
   if (si < shots.length && el >= shots[si]) {
     await page.screenshot({ path: `./shot-${shots[si]}.png` }).catch(() => {});
     console.log(`shot at ${el.toFixed(0)} s`);
@@ -50,9 +57,18 @@ while (Date.now() - t0 < secs * 1000) {
   }
 }
 await page.screenshot({ path: process.env.SHOT || "./shot.png" }).catch((e) => console.log("shot failed", e.message));
+// CLICKS="right:700,500;left:33,875" -> each click, 20 s, screenshot click-<n>.png, Escape
+for (const [k, c] of (process.env.CLICKS || "").split(";").filter(Boolean).entries()) {
+  const [btn, xy] = c.split(":"); const [x, y] = xy.split(",").map(Number);
+  await page.mouse.click(x, y, { button: btn });
+  await sleep(20000);
+  await page.screenshot({ path: `./click-${k}.png` }).catch(() => {});
+  console.log(`click ${c} done`);
+  await page.keyboard.press("Escape"); await sleep(4000);
+}
 await page.click("#tab-terminal").catch(() => {});
 const tail = process.env.LOG_LINES || 200;
-console.log((await run(`cat /tmp/sp.log; echo ---plasma; tail -${tail} /tmp/plasmashell.log; echo ---kwin; tail -20 /tmp/kwin.log; ${process.env.AFTER || "true"}; ps | grep -E 'kwin|plasma|dbus' | grep -v grep; free`, 120000)).trim());
+console.log((await run(`cat /tmp/sp.log; echo ---plasma; tail -${tail} /tmp/plasmashell.log; echo ---kwin; tail -20 /tmp/kwin.log; ${process.env.AFTER || "true"}; ps | grep -E 'kwin|plasma|dbus' | grep -v grep; free`, Number(process.env.LOG_TIMEOUT || 120000))).trim());
 const rlog = await page.evaluate(() => window.wlTest.log);
 console.log("---- runtime log (tail)\n" + rlog.split("\n").slice(-60).join("\n"));
 await browser.close();

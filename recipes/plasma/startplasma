@@ -27,13 +27,17 @@ if [ ! -f "$marker" ]; then
 	fi
 	: > "$marker"
 fi
-# Profiles written before 6.8.4.29 can carry the hardcoded upstream
-# default wallpaperplugin=org.kde.image, a wallpaper package this
-# build does not ship ("Error loading the wallpaper, no valid
-# package loaded", no wallpaper item). Point them at the shipped
-# plain color wallpaper; libplasma's default is patched to match.
-if [ -f "$appletsrc" ] && grep -q 'wallpaperplugin=org.kde.image' "$appletsrc"; then
-	sed -i 's/wallpaperplugin=org.kde.image/wallpaperplugin=org.kde.color/' "$appletsrc"
+# Through 6.8.4.35 the image wallpaper was not built and every profile
+# was pointed at the plain color wallpaper (wallpaperplugin=
+# org.kde.color). 6.8.4.36 builds it with Breeze's "Next" picture:
+# switch such profiles to it once (marker file); a color wallpaper the
+# user picks later is kept.
+marker="$XDG_CONFIG_HOME/.wl-plasma-image-wallpaper"
+if [ ! -f "$marker" ]; then
+	if [ -f "$appletsrc" ] && grep -q 'wallpaperplugin=org.kde.color' "$appletsrc"; then
+		sed -i 's/wallpaperplugin=org.kde.color/wallpaperplugin=org.kde.image/' "$appletsrc"
+	fi
+	: > "$marker"
 fi
 # Icon theme (breeze-icons package), Plasma packages and themes are
 # under /usr/share; make the search path explicit instead of relying

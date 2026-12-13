@@ -3,15 +3,43 @@
 # the kernel's DRM device and takes input through libinput. startkwin starts
 # it on the Screen tab.
 name=kwin
-version=6.8.4
+version=6.8.4.1
 mode=native
 desc="KWin, KDE's Wayland compositor (no Plasma, Mesa software OpenGL); run: startkwin qt-demo"
 depends="xkb-data,libinput,fonts-dejavu,dbus"
-makedepends="qtbase qtsvg qtdeclarative libxcb extra-cmake-modules kf6-host-tools plasma-wayland-protocols wayland wayland-protocols libinput libdrm libdisplay-info libxcvt lcms2 libepoxy mesa gfx-stubs hwdata xkbcommon kcoreaddons kconfig ki18n kguiaddons kcolorscheme kwindowsystem kcrash kdbusaddons kglobalaccel kpackage kservice kwidgetsaddons kidletime kdecoration"
+makedepends="qtbase qtsvg qtdeclarative libxcb extra-cmake-modules kf6-host-tools plasma-wayland-protocols wayland wayland-protocols libinput libdrm libdisplay-info libxcvt lcms2 libepoxy mesa gfx-stubs hwdata xkbcommon kcoreaddons kconfig ki18n kguiaddons kcolorscheme kwindowsystem kcrash kdbusaddons kglobalaccel kpackage kservice kwidgetsaddons kidletime kdecoration karchive kiconthemes breeze"
 source="https://download.kde.org/stable/plasma/6.8.4/kwin-6.8.4.tar.xz|f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b"
 
 build() {
 	for p in "$recipedir"/0*.patch; do patch -p1 < "$p" || return 1; done
+	# The Breeze window decoration (recipes/breeze, KWin's default
+	# org.kde.breeze), linked in and registered where KWin's
+	# DecorationBridge looks it up: KPluginMetaData::findPluginById(
+	# "org.kde.kdecoration3", "org.kde.breeze"), which also consults the
+	# static plugin registry. Without it KWin logged "Could not locate
+	# decoration plugin org.kde.breeze" and drew windows with no title
+	# bar or frame (plasma 6.8.4.36).
+	python3 -I - <<'PY' || return 1
+def edit(path, old, new):
+    s = open(path).read()
+    assert s.count(old) == 1, f"{path}: no single match for {old!r}"
+    open(path, "w").write(s.replace(old, new))
+edit("src/main_wayland.cpp", "int main(int argc, char *argv[])\n{\n",
+     "// Wasm Linux: statically linked Breeze decoration (recipes/breeze).\n"
+     "extern void kRegisterStaticPluginFunction(const QString &, const QString &, QStaticPlugin);\n"
+     "extern const QStaticPlugin qt_static_plugin_BreezeDecoFactory();\n\n"
+     "int main(int argc, char *argv[])\n{\n"
+     "    kRegisterStaticPluginFunction(QStringLiteral(\"org.kde.breeze\"), QStringLiteral(\"org.kde.kdecoration3\"),\n"
+     "                                  qt_static_plugin_BreezeDecoFactory());\n")
+edit("src/CMakeLists.txt",
+     "target_link_libraries(kwin_wayland PRIVATE\n    KWinQpaPlugin\n",
+     "find_package(KF6IconThemes REQUIRED)\n"
+     "find_package(KF6ColorScheme REQUIRED)\n"
+     "target_link_libraries(kwin_wayland PRIVATE \"${WL_BREEZE_DECORATION}\" KF6::IconThemes KF6::ColorScheme\n"
+     "    KF6::GuiAddons KF6::ConfigGui KF6::CoreAddons KF6::I18n KDecoration3::KDecoration Qt6::DBus)\n"
+     "target_link_libraries(kwin_wayland PRIVATE\n    KWinQpaPlugin\n")
+PY
+	[ -f "$WL_DEPS/usr/plugins/org.kde.kdecoration3/liborg.kde.breeze.a" ] || { echo "kwin: Breeze decoration archive missing" >&2; return 1; }
 	# KWin generates code with its own Wayland scanner, which runs on the build machine.
 	(cd src/wayland/tools &&
 		env -u CC -u CXX -u CFLAGS -u CXXFLAGS -u LDFLAGS -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_SYSROOT_DIR \
@@ -26,7 +54,8 @@ build() {
 		-DKWIN_BUILD_NOTIFICATIONS=OFF -DKWIN_BUILD_SCREENLOCKER=OFF -DKWIN_BUILD_TABBOX=OFF \
 		-DKWIN_BUILD_GLOBALSHORTCUTS=OFF -DKWIN_BUILD_RUNNERS=OFF -DKWIN_BUILD_OVERVIEW=OFF \
 		-DKWIN_BUILD_ACTIVITIES=OFF -DKWIN_BUILD_EIS=OFF -DKWIN_BUILD_QACCESSIBILITYCLIENT=OFF \
-		-DKWIN_BUILD_GAMECONTROLLER=OFF
+		-DKWIN_BUILD_GAMECONTROLLER=OFF \
+		-DWL_BREEZE_DECORATION="$WL_DEPS/usr/plugins/org.kde.kdecoration3/liborg.kde.breeze.a"
 }
 
 package() {

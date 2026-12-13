@@ -397,13 +397,16 @@ qt-demo --Wayland--> KWin 6.8 (OpenGL ES compositing: Mesa softpipe, libinput) -
 
 - **Plasma** (`pkg install plasma`, Screen tab, `startplasma`): plasmashell 6.8.4 in KWin, as one static
   program with every plugin and QML module it loads linked in (`recipes/plasma/static-link.sh`). The
-  desktop (color wallpaper, `~/Desktop` icons through KIO), the default panel (Kickoff, pager, task
-  manager, system tray, digital clock, show desktop) and the desktop's right-click menu. Not built yet:
-  System Settings and the KCMs, KRunner's runner plugins (Kickoff's search finds nothing), notifications,
-  audio/network applets, the image wallpaper. Log: `/tmp/plasmashell.log`.
+  desktop (Breeze's "Next" image wallpaper, `~/Desktop` icons through KIO), the default panel (Kickoff,
+  pager, task manager, system tray, digital clock, show desktop) and the desktop's right-click menu, in the
+  Breeze look: the Breeze widget style in plasmashell and KWin's Breeze window decoration (title bars of
+  Wayland apps, e.g. `qt-demo`). Not built yet: System Settings and the KCMs, KRunner's runner plugins
+  (Kickoff's search finds nothing), notifications, audio/network applets. Log: `/tmp/plasmashell.log`.
 - `test/plasma-probe.mjs`: boots, installs plasma, `startplasma`, then screenshots (`SHOTS=120,200`) and the
   logs; `PREP="..."` runs commands before, `VM_ENV="QT_LOGGING_RULES='kf.kio.*=true'"` sets the session's
-  environment. Plasma needs about two minutes to settle on a 2-core machine.
+  environment, `MID="..." MID_AT=240` runs a command during the session (a window, or with `MID_FG=1` a log
+  dump), `CLICKS="right:700,400;left:33,875"` clicks and screenshots each. Plasma needs two to four
+  minutes to settle on a 2-core machine.
 
 ## Road to KDE Plasma
 

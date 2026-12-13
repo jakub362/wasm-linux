@@ -1,0 +1,56 @@
+# Breeze, Plasma's look: the window decoration for KWin (org.kde.breeze, a
+# static plugin linked into kwin_wayland), the Qt widget style (breeze6,
+# linked into plasmashell for its menus and dialogs), the color schemes and
+# the default wallpaper "Next". Static; built with wl_kde (pkg-build).
+# Not built: the cursors (need inkscape/xcursorgen), the Qt 5 style, the
+# settings modules (no KCMUtils here yet).
+name=breeze
+version=6.8.4
+kind=lib
+desc="Breeze: window decoration, widget style, colors and wallpaper"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtsvg qtdeclarative kconfig kcoreaddons kguiaddons ki18n kiconthemes kwindowsystem kcolorscheme kdecoration"
+source="https://download.kde.org/stable/plasma/6.8.4/breeze-6.8.4.tar.xz|ebda867fc134719273291839ae05ea1e678989b5c822d724549d59612be907c5"
+
+build() {
+	python3 -I - <<'PY' || return 1
+def edit(path, pairs):
+    s = open(path).read()
+    for old, new in pairs:
+        assert s.count(old), f"{path}: no match for {old!r}"
+        s = s.replace(old, new)
+    open(path, "w").write(s)
+# KCMUtils is only for the two settings modules (not built here).
+edit("CMakeLists.txt", [(
+    "            TYPE REQUIRED\n            DESCRIPTION \"Helps create configuration modules\"",
+    "            TYPE OPTIONAL\n            DESCRIPTION \"Helps create configuration modules\"")])
+edit("kdecoration/CMakeLists.txt", [
+    ("add_subdirectory(config)", "# add_subdirectory(config) # KCM, needs KCMUtils"),
+    # MODULE at the end of the line: wl_kde's SHARED/MODULE->STATIC rewrite
+    # only matches it followed by a space or ")".
+    ("add_library(breezedecoration MODULE\n", "add_library(breezedecoration STATIC\n"),
+])
+PY
+	wl_kde -DBUILD_QT5=OFF -DBUILD_QT6=ON -DBUILD_CURSOR=OFF -DBUILD_TESTING=OFF -DWITH_DECORATIONS=ON -DWITH_WALLPAPERS=ON || return 1
+	# "Next" ships 5120x2880, 7680x2160 and 1440x2960 PNGs (38 MB, light +
+	# dark); the image wallpaper decodes the closest one on the CPU, and a
+	# 5120x2880 image is 59 MB of pixels in a NOMMU (contiguous) mapping.
+	# Ship one 1920x1080 image per variant instead (the screen is 1280x720
+	# by default, up to 1920x1080).
+	python3 -I - "$WL_DEPS/usr/share/wallpapers/Next/contents" <<'PY' || return 1
+import os, sys
+from PIL import Image
+root = sys.argv[1]
+for variant in ("images", "images_dark"):
+    d = os.path.join(root, variant)
+    src = os.path.join(d, "5120x2880.png")
+    Image.open(src).convert("RGB").resize((1920, 1080), Image.LANCZOS).save(os.path.join(d, "1920x1080.png"), optimize=True)
+    for f in os.listdir(d):
+        if f != "1920x1080.png":
+            os.remove(os.path.join(d, f))
+print("breeze: Next wallpaper resized to 1920x1080", file=sys.stderr)
+PY
+	for f in plugins/org.kde.kdecoration3/liborg.kde.breeze.a plugins/styles/libbreeze6.a \
+		share/wallpapers/Next/contents/images/1920x1080.png share/color-schemes/BreezeLight.colors; do
+		[ -f "$WL_DEPS/usr/$f" ] || { echo "breeze: $f not installed; got:" >&2; find "$WL_DEPS/usr/plugins" -iname '*breeze*' >&2; return 1; }
+	done
+}

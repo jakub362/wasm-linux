@@ -1,8 +1,8 @@
 """Trim plasma-workspace to the Plasma shell and what it needs.
 
 Run in the source tree. Keeps libkworkspace, the shell's QML components,
-plasmashell, plasma-windowed, the look-and-feel package and the plain color
-wallpaper; leaves out the KCMs, runners, applets, session management,
+plasmashell, plasma-windowed, the look-and-feel package and the color and
+image wallpapers; leaves out the KCMs, runners, applets, session management,
 lock screen, Xwayland bits and the rest (and the frameworks only they need).
 """
 import re
@@ -60,7 +60,8 @@ edit("CMakeLists.txt", [
     # PlasmaActivitiesStats stays REQUIRED: kicker and plasma-desktop's task
     # manager link it (recipes/plasma-activities-stats, since 6.8.4.35).
     ("find_package(KWinDBusInterface CONFIG REQUIRED)", "find_package(KWinDBusInterface CONFIG)"),
-    ("find_package(KNightTime ${PROJECT_DEP_VERSION} CONFIG REQUIRED)", "find_package(KNightTime ${PROJECT_DEP_VERSION} CONFIG)"),
+    # KNightTime stays REQUIRED: the image wallpaper (day/night Breeze
+    # wallpapers) links it (recipes/knighttime, since plasma 6.8.4.36).
     ("find_package(Union ${PROJECT_DEP_VERSION} CONFIG REQUIRED)", "find_package(Union ${PROJECT_DEP_VERSION} CONFIG)"),
     # Only the kept subdirectories.
     (re.compile(r"\nadd_subdirectory\(login-sessions\).*\Z", re.S),
@@ -115,8 +116,33 @@ edit("libtaskmanager/virtualdesktopinfo.cpp", [
 # keyboard layout switcher needs KWin's D-Bus interfaces.
 edit("components/CMakeLists.txt", [("add_subdirectory(shellprivate)\n", ""), ("add_subdirectory(keyboardlayout)\n", "")])
 
-# The image wallpaper needs KNightTime and the task manager library.
-edit("wallpapers/CMakeLists.txt", [("add_subdirectory(image)\n", "")])
+# The image wallpaper (org.kde.image: the Breeze "Next" wallpaper from
+# recipes/breeze, any picture) since plasma 6.8.4.36; through .35 it was
+# trimmed and the desktop got the plain color wallpaper. Not its helper
+# program (plasma-apply-wallpaperimage) or Dolphin's "Set as Wallpaper"
+# file action plugin. Static: plasmashell links the plugin's backend
+# libraries (imageplugin_static, defaultwallpaper) from usr/lib like
+# systemtray_static; every internal static library of the kept tree is
+# installed (checked against the build dir 2026-12-13).
+edit("wallpapers/image/CMakeLists.txt", [
+    # set(_SRCS) + add_executable + target_link_libraries, up to the blank line.
+    (re.compile(r"set\(plasma-apply-wallpaperimage_SRCS.*?\n\)\n\n", re.S), ""),
+    ("add_subdirectory(wallpaperfileitemactionplugin)\n", ""),
+    # KDE_INSTALL_KNSRCDIR comes from KF6NewStuff (not built): "Get New
+    # Wallpapers" is not offered.
+    ("install(FILES wallpaper.knsrc wallpaper-mobile.knsrc DESTINATION ${KDE_INSTALL_KNSRCDIR})\n", ""),
+    ("install(TARGETS plasma-apply-wallpaperimage DESTINATION ${KDE_INSTALL_BINDIR})\n", ""),
+])
+edit("wallpapers/CMakeLists.txt", [
+    ("set_property(TARGET plasma_defaultwallpaper PROPERTY POSITION_INDEPENDENT_CODE ON)\n",
+     "set_property(TARGET plasma_defaultwallpaper PROPERTY POSITION_INDEPENDENT_CODE ON)\n"
+     "install(TARGETS plasma_defaultwallpaper DESTINATION ${KDE_INSTALL_LIBDIR})\n"),
+])
+edit("wallpapers/image/plugin/CMakeLists.txt", [
+    ("set_property(TARGET plasma_wallpaper_imageplugin_static PROPERTY POSITION_INDEPENDENT_CODE ON)\n",
+     "set_property(TARGET plasma_wallpaper_imageplugin_static PROPERTY POSITION_INDEPENDENT_CODE ON)\n"
+     "install(TARGETS plasma_wallpaper_imageplugin_static DESTINATION ${KDE_INSTALL_LIBDIR})\n"),
+])
 
 # Unused includes from Qt's OpenGL module (Qt here is built without it).
 edit("shell/desktopview.cpp", [("#include <QOpenGLShaderProgram>\n", "")])

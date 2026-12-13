@@ -5,7 +5,7 @@ name=plasma-workspace
 version=6.8.4
 kind=lib
 desc="KDE Plasma workspace: the Plasma shell"
-makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative qtsvg qtshadertools qcoro krunner plasma-activities-stats kjobwidgets karchive kconfig kcoreaddons kcrash kdbusaddons kdeclarative kglobalaccel kguiaddons ki18n kiconthemes kidletime kitemmodels kio knotifications kpackage kservice solid kstatusnotifieritem ksvg kwidgetsaddons kwindowsystem kxmlgui kcolorscheme kirigami libplasma plasma-activities kwayland libkscreen layer-shell-qt plasma-wayland-protocols wayland libudev-zero screensaver-dbus-interface"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative qtsvg qtshadertools qcoro krunner plasma-activities-stats kjobwidgets karchive kconfig kcoreaddons kcrash kdbusaddons kdeclarative kglobalaccel kguiaddons ki18n kiconthemes kidletime kitemmodels kio knotifications kpackage kservice solid kstatusnotifieritem ksvg kwidgetsaddons kwindowsystem kxmlgui kcolorscheme kirigami libplasma plasma-activities kwayland libkscreen layer-shell-qt plasma-wayland-protocols wayland libudev-zero screensaver-dbus-interface knighttime qt5compat"
 source="https://download.kde.org/stable/plasma/6.8.4/plasma-workspace-6.8.4.tar.xz|3e2038802b7317ffdd11d43282e92447dd8586bb564561b95e3273879d27f918"
 
 # QML sources of the embedded (plasma_add_applet) applets and containments:
@@ -31,7 +31,8 @@ build() {
 	# The panel applets and containment actions the plasma recipe needs
 	# (6.8.4.35); fail here rather than in the plasmashell link.
 	for f in plugins/plasma/applets/org.kde.plasma.digitalclock.a plugins/plasma/applets/org.kde.plasma.systemtray.a \
-		plugins/plasma/containmentactions/liborg.kde.contextmenu.a lib/libsystemtray_static.a lib/libdbusmenuqt.a; do
+		plugins/plasma/containmentactions/liborg.kde.contextmenu.a lib/libsystemtray_static.a lib/libdbusmenuqt.a \
+		lib/libplasma_wallpaper_imageplugin_static.a lib/libplasma_defaultwallpaper.a share/plasma/wallpapers/org.kde.image/contents/ui/main.qml; do
 		[ -f "$WL_DEPS/usr/$f" ] || { echo "plasma-workspace: $f not installed; plugins:" >&2; find "$WL_DEPS/usr/plugins/plasma" -name '*.a' >&2; return 1; }
 	done
 }

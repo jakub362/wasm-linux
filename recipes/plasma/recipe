@@ -5,11 +5,11 @@
 # look-and-feel, containments, applets, wallpapers and the Plasma theme.
 # startplasma runs it inside KWin on the Screen tab.
 name=plasma
-version=6.8.4.35
+version=6.8.4.36
 mode=native
 desc="KDE Plasma desktop (plasmashell in KWin); run: startplasma"
 depends="kwin,breeze-icons"
-makedepends="plasma-workspace plasma-desktop qt5compat kcoreaddons kio"
+makedepends="plasma-workspace plasma-desktop qt5compat kcoreaddons kio breeze knighttime"
 source="https://download.kde.org/stable/plasma/6.8.4/plasma-workspace-6.8.4.tar.xz|3e2038802b7317ffdd11d43282e92447dd8586bb564561b95e3273879d27f918"
 
 build() {
@@ -57,11 +57,22 @@ PYEOF
 p = "shell/main.cpp"
 s = open(p).read()
 old = "#include <QDir>\n"
-new = "#include <QDir>\n#include <QIcon>\n#include <KIconLoader>\n#include <KIconTheme>\n"
+new = "#include <QDir>\n#include <QIcon>\n#include <QStyle>\n#include <KIconLoader>\n#include <KIconTheme>\n"
 assert s.count(old) == 1, "shell/main.cpp includes changed"
 s = s.replace(old, new)
 old = "    QApplication app(argc, argv);\n"
-new = "    KIconTheme::initTheme();\n" + old + """    qWarning() << "plasmashell icon theme: Qt" << QIcon::themeName()
+# The Breeze widget style (recipes/breeze, registered by static-link.sh)
+# for plasmashell's QWidget parts, the desktop and panel context menus;
+# upstream the KDE platform theme (plasma-integration, not built) picks
+# it. Set in code, not via QT_STYLE_OVERRIDE: Qt Quick Controls also
+# takes its style from that variable, and with "Breeze" (no such QML
+# style) every control failed ("module Breeze is not installed": no
+# wallpaper, Kickoff, task manager, tray or clock; local probe
+# 2026-12-13, 6.8.4.36 first build).
+new = "    KIconTheme::initTheme();\n" + old + """    if (qEnvironmentVariableIsEmpty("QT_STYLE_OVERRIDE"))
+        QApplication::setStyle(QStringLiteral("Breeze"));
+    qWarning() << "plasmashell widget style" << QApplication::style()->name();
+    qWarning() << "plasmashell icon theme: Qt" << QIcon::themeName()
                << "fallback" << QIcon::fallbackThemeName()
                << "KIconTheme" << KIconTheme::current()
                << "user-desktop" << KIconLoader::global()->iconPath(QStringLiteral("user-desktop"), KIconLoader::Panel, true);
@@ -121,27 +132,27 @@ package() {
 	done
 	# Defaults that point at plugins this build does not ship, fixed in
 	# the copied data so only plasma rebuilds (2026-12-10):
-	# - the look-and-feel layout sets wallpaperPlugin org.kde.image,
-	#   but the image wallpaper is trimmed (needs KNightTime); the
-	#   plain color wallpaper is shipped, use it.
 	# - the desktop containment defaults to desktop:/, whose KIO
 	#   worker is in kio-extras (not built); show ~/Desktop instead
 	#   (startplasma creates it).
-	for f in "$pkgdir"/usr/share/plasma/look-and-feel/*/contents/layouts/*.js; do
-		# Tolerant of quote/spacing variants in the layout JS (6.8.4.22):
-		# an exact-match sed that silently does nothing would only be
-		# caught by the grep below, after the full link.
-		sed -i -E "s/wallpaperPlugin[[:space:]]*=[[:space:]]*['\"]org\.kde\.image['\"]/wallpaperPlugin = 'org.kde.color'/" "$f" || return 1
+	# The look-and-feel layout's wallpaperPlugin org.kde.image is kept
+	# as upstream since 6.8.4.36: the image wallpaper (plasma-workspace)
+	# and its default picture, Breeze's "Next" (recipes/breeze), are
+	# built. Through 6.8.4.35 the layouts were rewritten to the plain
+	# color wallpaper. Fail the build rather than ship a desktop whose
+	# wallpaper package or picture is missing.
+	for f in share/plasma/wallpapers/org.kde.image/metadata.json share/plasma/wallpapers/org.kde.image/contents/ui/main.qml; do
+		[ -f "$pkgdir/usr/$f" ] || { echo "plasma: image wallpaper $f not shipped" >&2; return 1; }
 	done
-	grep -rq "org.kde.color" "$pkgdir/usr/share/plasma/look-and-feel/org.kde.breeze.desktop/contents/layouts/" || { echo "plasma: wallpaper default not patched" >&2; return 1; }
-	# The shell package's own default layout script (contents/main.js)
-	# is the fallback when the look-and-feel layout is missing; it sets
-	# the same unshipped org.kde.image wallpaper (6.8.4.24).
-	for f in "$pkgdir"/usr/share/plasma/shells/*/contents/main.js; do
-		[ -f "$f" ] || continue
-		sed -i -E "s/wallpaperPlugin[[:space:]]*=[[:space:]]*['\"]org\.kde\.image['\"]/wallpaperPlugin = 'org.kde.color'/" "$f" || return 1
+	grep -rq "org.kde.image" "$pkgdir/usr/share/plasma/look-and-feel/org.kde.breeze.desktop/contents/layouts/" || { echo "plasma: look-and-feel layout has no image wallpaper" >&2; return 1; }
+	! grep -rq "org.kde.color" "$pkgdir/usr/share/plasma/look-and-feel/org.kde.breeze.desktop/contents/layouts/" || { echo "plasma: look-and-feel layout still forces the color wallpaper" >&2; return 1; }
+	# Breeze data: the wallpapers (Next, its 1920x1080 picture; see
+	# recipes/breeze) and the color schemes (Breeze Light/Dark/Classic).
+	for d in wallpapers color-schemes; do
+		[ -d "$WL_DEPS/usr/share/$d" ] || { echo "plasma: $d not in staging (recipes/breeze)" >&2; return 1; }
+		cp -r "$WL_DEPS/usr/share/$d" "$pkgdir/usr/share/" || return 1
 	done
-	! grep -rq "org.kde.image" "$pkgdir/usr/share/plasma/shells/org.kde.plasma.desktop/contents/main.js" || { echo "plasma: shell main.js wallpaper not patched" >&2; return 1; }
+	[ -n "$(find "$pkgdir/usr/share/wallpapers/Next/contents/images" -name '*.png' | head -1)" ] || { echo "plasma: Next wallpaper picture missing" >&2; return 1; }
 	layout="$pkgdir/usr/share/plasma/layout-templates/org.kde.plasma.desktop.defaultPanel/contents/layout.js"
 	# Since 6.8.4.35 the default panel is upstream's again: Kickoff, pager,
 	# icontasks, margins separator, system tray, digital clock, show

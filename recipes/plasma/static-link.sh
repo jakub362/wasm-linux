@@ -349,13 +349,20 @@ grep -q 'QStringLiteral("kio_file"), QStringLiteral("kf6/kio")' "$calls" || {
 # KIconEnginePlugin is registered first (kf6/iconengines and
 # kiconthemes6 before iconengines) so its svg key wins over qsvgicon's, as upstream's
 # library-path injection intends.
+# The Breeze widget style (recipes/breeze, plugins/styles/libbreeze6.a,
+# plugin class StylePlugin, key "Breeze") is in the same loop since
+# 6.8.4.36: plasmashell's QWidget parts (the desktop and panel context
+# menus) use it (QApplication::setStyle in shell/main.cpp, see the plasma
+# recipe); without it Qt used Fusion.
 svg_icon_engine=0
+breeze_style=0
 for dir in "$usr/lib/plugins/kf6/iconengines" \
 	"$usr/plugins/kf6/iconengines" \
 	"$usr/plugins/kiconthemes6/iconengines" \
 	"$usr/lib/qt6/plugins/kiconthemes6/iconengines" \
 	"$usr/plugins/iconengines" "$usr/lib/qt6/plugins/iconengines" \
-	"$usr/plugins/imageformats" "$usr/lib/qt6/plugins/imageformats"; do
+	"$usr/plugins/imageformats" "$usr/lib/qt6/plugins/imageformats" \
+	"$usr/plugins/styles" "$usr/lib/qt6/plugins/styles"; do
 	[ -d "$dir" ] || continue
 	for a in "$dir"/*.a; do
 		[ -f "$a" ] || continue
@@ -385,6 +392,7 @@ for dir in "$usr/lib/plugins/kf6/iconengines" \
 			# outlines, so require KIconEnginePlugin by name.
 			case ${s#qt_static_plugin_} in
 			KIconEnginePlugin) svg_icon_engine=1 ;;
+			StylePlugin) breeze_style=1 ;;
 			esac
 		done
 	done
@@ -395,6 +403,10 @@ if [ "$svg_icon_engine" != 1 ]; then
 		"$usr/plugins/kiconthemes6/iconengines" "$usr/lib/qt6/plugins/kiconthemes6/iconengines" \
 		"$usr/plugins/iconengines" "$usr/lib/qt6/plugins/iconengines" \
 		"$usr/plugins/imageformats" "$usr/lib/qt6/plugins/imageformats" >&2 2>&1 || true
+	exit 1
+fi
+if [ "$breeze_style" != 1 ]; then
+	echo "static-link: Breeze widget style (StylePlugin, plugins/styles/libbreeze6.a) not found" >&2
 	exit 1
 fi
 

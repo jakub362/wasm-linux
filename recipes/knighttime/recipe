@@ -1,0 +1,56 @@
+# KNightTime: Plasma's day/night (dark-light) schedule library, which the
+# image wallpaper (org.kde.image, day/night wallpapers) links. Static; built
+# with wl_kde (pkg-build). Without its daemon (Qt Positioning) and without
+# KHolidays (solar position): the schedule falls back to fixed 06:00-07:00
+# morning and 18:00-19:00 evening transitions.
+name=knighttime
+version=6.8.4
+kind=lib
+desc="KDE Plasma day/night schedule library"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kconfig kcoreaddons kdbusaddons ki18n"
+source="https://download.kde.org/stable/plasma/6.8.4/knighttime-6.8.4.tar.xz|4a18703f9957bf451d0729bfd5d58eef1fe9f09c79003f59201db6f8a249bd73"
+
+build() {
+	python3 -I - <<'PY' || return 1
+import re
+def edit(path, pairs):
+    s = open(path).read()
+    for old, new in pairs:
+        if isinstance(old, re.Pattern):
+            s, n = old.subn(new, s)
+        else:
+            n = s.count(old); s = s.replace(old, new)
+        assert n, f"{path}: no match for {old!r}"
+    open(path, "w").write(s)
+edit("CMakeLists.txt", [
+    (re.compile(r"(find_package\(Qt6 \$\{QT_MIN_VERSION\} CONFIG REQUIRED COMPONENTS.*?)\n    Positioning\n", re.S), r"\1\n"),
+    (re.compile(r"(find_package\(KF6 \$\{KF6_MIN_VERSION\} REQUIRED COMPONENTS.*?)\n    Holidays\n", re.S), r"\1\n"),
+])
+edit("src/CMakeLists.txt", [
+    ("        KF6::Holidays\n", ""),
+    ("add_subdirectory(daemon)\n", ""),
+])
+edit("src/kdarklightschedule.cpp", [
+    ("#include <KHolidays/SunEvents>\n", "#include <QTimeZone>\n"),
+    (re.compile(r"(std::optional<KDarkLightSchedule> KDarkLightSchedule::forecast\(const QDateTime &dateTime, qreal latitude, qreal longitude, int cycleCount\)\n\{\n).*?\n    return KDarkLightSchedule\(cycles\);\n\}\n", re.S),
+     r"""\1    // Wasm Linux: no KHolidays (solar position); fixed transitions in the
+    // local time of dateTime: morning 06:00-07:00, evening 18:00-19:00.
+    Q_UNUSED(latitude)
+    Q_UNUSED(longitude)
+    QList<KDarkLightCycle> cycles;
+    cycles.reserve(cycleCount + 1);
+    const QTimeZone zone = dateTime.timeZone();
+    for (int day = -1; day < cycleCount; ++day) {
+        const QDate date = dateTime.date().addDays(day);
+        cycles.append(KDarkLightCycle(QDateTime(date, QTime(12, 0), zone),
+                                      KDarkLightTransition(KDarkLightTransition::Morning, QDateTime(date, QTime(6, 0), zone), QDateTime(date, QTime(7, 0), zone)),
+                                      KDarkLightTransition(KDarkLightTransition::Evening, QDateTime(date, QTime(18, 0), zone), QDateTime(date, QTime(19, 0), zone))));
+    }
+    return KDarkLightSchedule(cycles);
+}
+"""),
+])
+PY
+	wl_kde -DBUILD_TESTING=OFF || return 1
+	[ -f "$WL_DEPS/usr/lib/libKNightTime.a" ] || { echo "knighttime: libKNightTime.a not installed" >&2; return 1; }
+}
