@@ -80,14 +80,15 @@ if [ "$root" = "$usr/plugins" ]; then
 	# (kf6/kfileitemaction), KFileMetaData extractors. The shell never
 	# loads them, and konsolepart's references into Konsole's own
 	# libraries broke the plasmashell link once Konsole was built.
-	# Not KRunner's plugins (kf6/krunner, plasma-workspace's services,
-	# locations and shell runners) yet: with them registered plasmashell
-	# stopped early in its startup, before its QML engine existed, in
-	# every local test; without them it started (2026-12-14). So Kickoff's
-	# search still finds nothing.
+	# KRunner's plugins (kf6/krunner, plasma-workspace's services, locations
+	# and shell runners) are linked in since 6.8.4.39: plasmashell starts
+	# with them (desktop and panel verified locally, 2026-12-14). An older
+	# note said it stopped early in its startup with them; that did not
+	# reproduce. Whether Kickoff's search then finds applications is not
+	# verified yet (the test harness mangles typed text).
 	archives=$(cd "$root" && find kf6 plasma -name '*.a' ! -path 'kf6/kiod/*' \
 		! -path 'kf6/parts/*' ! -path 'kf6/kfileitemaction/*' ! -path 'kf6/kfilemetadata/*' \
-		! -path 'kf6/krunner/*' 2>/dev/null | sort)
+		2>/dev/null | sort)
 else
 	archives=$(cd "$root" && find plasma/applets plasma/wallpapers kf6/kio -name '*.a' 2>/dev/null | sort)
 fi

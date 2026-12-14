@@ -468,8 +468,8 @@ qt-demo --Wayland--> KWin 6.8 (OpenGL ES compositing: Mesa softpipe, libinput) -
   pager, task manager, system tray, digital clock, show desktop) and the desktop's right-click menu, in the
   Breeze look: the Breeze widget style in plasmashell and KWin's Breeze window decoration (title bars of
   Wayland apps, e.g. `qt-demo`). Not built yet: System Settings and the KCMs, notifications,
-  audio/network applets. KRunner's applications/locations/shell runners are built but not linked in,
-  so Kickoff's search finds nothing yet. Log: `/tmp/plasmashell.log`.
+  audio/network applets. KRunner's applications/locations/shell runners are linked in (6.8.4.39);
+  that Kickoff's search finds applications is not verified yet. Log: `/tmp/plasmashell.log`.
   plasmashell used to hang at startup now and then (black screen, log ending after "plasmashell icon
   theme"): KWin's main thread was stuck reading the DRM device (fix 53).
 - **KDE apps** (`pkg install konsole dolphin`): Konsole and Dolphin 26.12, each one static program with
