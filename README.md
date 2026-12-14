@@ -249,6 +249,20 @@ These go on top of linux-wasm and are worth sending upstream:
     tried to make a shared library.
 49. **Duplicate helpers:** KF6I18n and KF6WidgetsAddons both define `removeAcceleratorMarker()`; a program
     using both (Dolphin) failed with "duplicate symbol". KWidgetsAddons' copy is renamed.
+50. **QProcess without fork():** with no MMU `fork()` fails, and musl's `vfork()` can't return twice on
+    Wasm. Qt avoids `vfork()` on musl and always `fork()`s when a child process modifier is set (KPty for
+    Konsole's shell, KProcessRunner for launching apps), so no Qt program could start another one. Qt now
+    starts children with `clone(CLONE_VM|CLONE_VFORK)` and no stack of its own (the child runs below the
+    suspended parent's stack pointer, like vfork() and BusyBox hush): forkfd's pidfd path, a clone-based
+    fallback without pidfds, and `startDetached()`'s intermediate child (`recipes/qtbase/recipe`).
+51. **SA_SIGINFO signal handlers** (musl, `patches/musl/0006`): `__libc_handle_signal` read the siginfo
+    pointer from absolute address 8 instead of the signal frame, so every `SA_SIGINFO` handler was called
+    as `handler(sig)` and trapped ("function signature mismatch"). Qt's SIGCHLD handler (forkfd) is one.
+52. **exec() from C++ code** (`web/linux-worker.js`): a successful `exec()` collapsed the old program's
+    stack by throwing a JS exception, which Wasm exception handling catches: in a `noexcept` C++ function
+    (Qt's child between `clone()` and `execve()`) that meant `std::terminate()` ("libc++abi:
+    terminating"). The worker now traps (`unreachable`), which Wasm code can't catch, and turns it back
+    into its exec/panic signal where it catches it. Needs the updated site.
 
 ## C++ (`wasm-c++`)
 
@@ -415,25 +429,31 @@ qt-demo --Wayland--> KWin 6.8 (OpenGL ES compositing: Mesa softpipe, libinput) -
   pager, task manager, system tray, digital clock, show desktop) and the desktop's right-click menu, in the
   Breeze look: the Breeze widget style in plasmashell and KWin's Breeze window decoration (title bars of
   Wayland apps, e.g. `qt-demo`). Not built yet: System Settings and the KCMs, notifications,
-  audio/network applets. KRunner's applications/locations/shell runners are built but not linked in:
-  with them plasmashell stopped early in its startup, so Kickoff's search finds nothing yet. Log:
-  `/tmp/plasmashell.log`.
+  audio/network applets. KRunner's applications/locations/shell runners are built but not linked in,
+  so Kickoff's search finds nothing yet. Log: `/tmp/plasmashell.log`.
+  Known issue: plasmashell sometimes never gets past its startup (black screen; its log ends after
+  "plasmashell icon theme"), more often on a busy machine; reload the page and run `startplasma` again.
+  Call stacks of the hung state (`STACKS`, below) show plasmashell and KWin both idle, each waiting
+  on the Wayland socket for the other: once in the `ShellCorona` constructor (a KWayland roundtrip
+  whose reply never wakes it), once in the event loop before the first screen-order event. That looks
+  like a lost wakeup between the two programs, not a Plasma bug; it was first taken for the runners
+  (6.8.4.37 left them out because of it).
 - **KDE apps** (`pkg install konsole dolphin`): Konsole and Dolphin 26.12, each one static program with
   the frameworks it uses and its runtime plugins (`pkgtools/kde-app-plugins.sh`: the KIO file worker,
   KWindowSystem's Wayland plugin, the icon engine, the Breeze style, plus per app: URL filters, Konsole's
   KPart for Dolphin's terminal panel, Dolphin's context menu actions). Their `.desktop` files put them
   in Kickoff. Without: ICU (Konsole's right-to-left text), Qt Multimedia, Baloo, fts (Dolphin's
   recursive folder sizes), the KIO workers that run as separate programs upstream (trash, sftp, ...).
-  Not working yet: starting other programs from Qt (Konsole's shell, launching apps from Kickoff or
-  Dolphin). QProcess needs `fork()`, which a system without an MMU doesn't have; `qprocesstest`
-  (`pkg install qprocesstest`) checks it. Starting children with `clone(CLONE_VM|CLONE_VFORK)` like
-  BusyBox hush got Qt's child running, but the parent then received SIGABRT once the child exited
-  (2026-12-14); that's the next thing to fix (roadmap item 7).
+  Qt and KDE programs start other programs (Konsole's shell, apps from Kickoff and Dolphin) without
+  `fork()`: see fixes 50-52 below; `pkg install qprocesstest` checks it (`qprocesstest`, `clonetest a`..`k`).
 - `test/plasma-probe.mjs`: boots, installs plasma, `startplasma`, then screenshots (`SHOTS=120,200`) and the
   logs; `PREP="..."` runs commands before, `VM_ENV="QT_LOGGING_RULES='kf.kio.*=true'"` sets the session's
   environment, `MID="..." MID_AT=240` runs a command during the session (a window, or with `MID_FG=1` a log
   dump), `CLICKS="right:700,400;left:33,875"` clicks and screenshots each. Plasma needs two to four
-  minutes to settle on a 2-core machine.
+  minutes to settle on a 2-core machine. `STACKS='^(sh|plasmashell) '` pauses the matching Web Workers
+  (one per task, named after it) over the DevTools protocol and prints their call stacks: where a hung
+  program waits, down to the syscall in the kernel (function names from the binary's exports, wasm
+  offsets for the rest; `_build/bin/<program>` keeps the name section to look them up).
 
 ## Road to KDE Plasma
 
@@ -443,8 +463,8 @@ qt-demo --Wayland--> KWin 6.8 (OpenGL ES compositing: Mesa softpipe, libinput) -
 4. Qt 6 (software rendering) and C++ (done; static linking)
 5. KDE Frameworks, Mesa (software OpenGL ES), KWin 6.8 with OpenGL compositing (done) and the Plasma
    shell (done: desktop, default panel, Breeze; next: Kickoff search (runners), System Settings, notifications)
-6. KDE apps: Konsole, Dolphin (built; next: System Settings, more apps, LibreOffice)
-7. Starting programs from Qt/KDE (QProcess without fork), shared libraries/dlopen
+6. KDE apps: Konsole, Dolphin (next: System Settings, more apps, LibreOffice)
+7. Shared libraries/dlopen (starting programs from Qt/KDE without fork: done)
 
 ## CI (GitHub Actions)
 

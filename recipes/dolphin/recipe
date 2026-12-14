@@ -10,10 +10,10 @@
 # - No fts(3) in musl: folder item counts without recursive sizes.
 # Other KIO workers (trash, remote, sftp, ...) run as separate programs
 # upstream and are not built here: Trash and network places do not work.
-# Opening files with other programs needs QProcess, which doesn't work yet
-# (no fork(); README, KDE apps).
+# Opening files with other programs goes through QProcess without fork()
+# (README fixes 50-52).
 name=dolphin
-version=26.12.0
+version=26.12.0.1
 mode=native
 desc="Dolphin, KDE's file manager"
 depends="fonts-dejavu,breeze-icons"

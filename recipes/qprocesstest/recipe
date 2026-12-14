@@ -4,7 +4,7 @@
 # QPT_TRAP=1: trap in the SIGABRT handler, for a Wasm stack trace in the
 # runtime log (package with WL_KEEP_NAMES=1 for function names).
 name=qprocesstest
-version=1.0
+version=1.1
 mode=native
 desc="Checks QProcess: start, a child process modifier, startDetached"
 makedepends="qtbase"
@@ -16,5 +16,6 @@ build() {
 
 package() {
 	install -Dm755 _build/qprocesstest "$pkgdir/usr/bin/qprocesstest" || return 1
-	[ "${WL_KEEP_NAMES:-0}" = 1 ] || "$REAL_LLVM/llvm-objcopy" --remove-section=name "$pkgdir/usr/bin/qprocesstest"
+	install -Dm755 _build/clonetest "$pkgdir/usr/bin/clonetest" || return 1
+	[ "${WL_KEEP_NAMES:-0}" = 1 ] || { "$REAL_LLVM/llvm-objcopy" --remove-section=name "$pkgdir/usr/bin/qprocesstest"; "$REAL_LLVM/llvm-objcopy" --remove-section=name "$pkgdir/usr/bin/clonetest"; }
 }

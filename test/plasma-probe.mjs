@@ -2,7 +2,7 @@
 //   node plasma-probe.mjs [url] [seconds]
 // Env: PREP="shell cmds before startplasma", VM_ENV="NAME=value ..." (for plasmashell via startplasma),
 //      MID="cmd" MID_AT=s (MID_FG=1: wait for it and print its output), CLICKS="right:x,y;left:x,y",
-//      LOG_TIMEOUT=ms,
+//      LOG_TIMEOUT=ms, STACKS=regex (call stacks of the matching Web Workers, e.g. '^(sh|plasmashell) '),
 //      SHOT=path.png, AFTER="shell cmds after the wait", LOG_LINES=n
 import puppeteer from "puppeteer-core";
 const url = process.argv[2] || "http://127.0.0.1:8000/";
@@ -54,6 +54,33 @@ while (Date.now() - t0 < secs * 1000) {
     await page.screenshot({ path: `./shot-${shots[si]}.png` }).catch(() => {});
     console.log(`shot at ${el.toFixed(0)} s`);
     si++;
+  }
+}
+// STACKS=regex: pause every Web Worker whose name matches (CDP), print its call stack (wasm offsets), resume.
+if (process.env.STACKS) {
+  const re = new RegExp(process.env.STACKS);
+  const bs = await browser.target().createCDPSession();
+  const { targetInfos } = await bs.send("Target.getTargets");
+  const all = targetInfos.filter((t) => t.type === "worker");
+  console.log("workers: " + all.map((t) => t.title).join(","));
+  for (const t of all.filter((t) => re.test(t.title))) {
+    try {
+      const { sessionId } = await bs.send("Target.attachToTarget", { targetId: t.targetId, flatten: true });
+      const s = bs.connection().session(sessionId);
+      const scripts = {};
+      s.on("Debugger.scriptParsed", (e) => { scripts[e.scriptId] = { url: e.url, len: e.length }; });
+      const paused = new Promise((r) => s.once("Debugger.paused", r));
+      await Promise.race([s.send("Debugger.enable"), sleep(60000)]);
+      await Promise.race([s.send("Debugger.pause"), sleep(30000)]);
+      const ev = await Promise.race([paused, sleep(60000).then(() => null)]);
+      if (!ev) { console.log(`STACK ${t.title} (no pause)`); continue; }
+      console.log(`STACK ${t.title} ${ev.callFrames.length} frames`);
+      for (const f of ev.callFrames) { const sc = scripts[f.location.scriptId] || {};
+        console.log(`FRAME|${t.title}|${f.functionName}|${f.location.columnNumber}|${sc.url}|${sc.len}`); }
+      await s.send("Debugger.resume").catch(() => {});
+      await s.send("Debugger.disable").catch(() => {});
+      await bs.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+    } catch (e) { console.log(`STACK ${t.title} error ${e.message}`); }
   }
 }
 await page.screenshot({ path: process.env.SHOT || "./shot.png" }).catch((e) => console.log("shot failed", e.message));

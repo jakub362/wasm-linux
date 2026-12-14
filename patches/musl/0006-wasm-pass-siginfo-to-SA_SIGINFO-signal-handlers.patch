@@ -1,0 +1,32 @@
+From d2f3b3c52275181547591caeffd41dac6c0e63fc Mon Sep 17 00:00:00 2001
+From: jakub362 <jakub362@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 09:38:45 +0100
+Subject: [PATCH] wasm: pass siginfo to SA_SIGINFO signal handlers
+
+__libc_handle_signal loaded info_param from absolute address 8 instead
+of __stack_pointer + 4: a stray 'iLONG.const 4' was added to the
+constant offset, and the stack pointer was left on the operand stack
+(valid only because the function ends in unreachable). info_param was
+therefore always read as 0, so every SA_SIGINFO handler was called as
+handler(sig) and trapped with 'function signature mismatch' (SIGILL).
+Qt's QProcess (forkfd's SIGCHLD handler) hit this as soon as a child
+exited.
+---
+ src/signal/wasm/restore.S | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/src/signal/wasm/restore.S b/src/signal/wasm/restore.S
+index a3b2abf..a15a8a5 100644
+--- a/src/signal/wasm/restore.S
++++ b/src/signal/wasm/restore.S
+@@ -45,7 +45,6 @@ __libc_handle_signal:
+ 
+ 	/* info_param */
+ 	global.get __stack_pointer
+-	iLONG.const 4
+ 	INSN_32_64(i32.const 4, i64.const 8)
+ 	iLONG.add
+ 	iLONG.load 0
+-- 
+2.43.0
+

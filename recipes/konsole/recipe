@@ -1,7 +1,6 @@
 # Konsole, KDE's terminal emulator. One static program: the KDE frameworks
-# it uses plus its runtime plugins (pkgtools/kde-app-plugins.sh). Built and
-# packaged, but it can't start its shell yet: QProcess needs fork(), which
-# Wasm Linux (no MMU) doesn't have (README, KDE apps; recipes/qprocesstest).
+# it uses plus its runtime plugins (pkgtools/kde-app-plugins.sh). Its shell
+# starts through KPtyProcess/QProcess without fork() (README fixes 50-52).
 # Changes for Wasm Linux:
 # - ICU is not built; its BiDi/Arabic-shaping calls go to a small shim
 #   (no right-to-left reordering or shaping, left-to-right text as usual).
@@ -11,7 +10,7 @@
 # Dolphin's terminal panel, so this is also a library recipe (kind=lib:
 # built once, not again for every recipe that needs the KPart).
 name=konsole
-version=26.12.0
+version=26.12.0.1
 mode=native
 kind=lib
 desc="Konsole, KDE's terminal emulator"

@@ -44,6 +44,32 @@
     }
   }
 
+  // A thrown JS exception is caught by Wasm exception handling: C++ built with -fwasm-exceptions catches it in every
+  // noexcept function (and catch (...)) and calls std::terminate(). exec() from such code (Qt's QProcess child,
+  // between clone(CLONE_VM | CLONE_VFORK) and execve()) then died with "libc++abi: terminating" instead of running the
+  // new program. A Wasm trap can't be caught by Wasm code, so collapse the user stack with one: remember the Trap,
+  // execute `unreachable`, and turn the RuntimeError back into the Trap where it is caught (user_executable_error).
+  const trap_instance = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,     // magic, version
+    0x01, 0x04, 0x01, 0x60, 0x00, 0x00,                 // type 0: () -> ()
+    0x03, 0x02, 0x01, 0x00,                             // func 0: type 0
+    0x07, 0x08, 0x01, 0x04, 0x74, 0x72, 0x61, 0x70, 0x00, 0x00, // export "trap" = func 0
+    0x0a, 0x05, 0x01, 0x03, 0x00, 0x00, 0x0b,           // func 0: unreachable
+  ])));
+  let pending_trap = null;
+  const host_trap = (kind) => {
+    pending_trap = new Trap(kind);
+    trap_instance.exports.trap();
+    throw pending_trap; // not reached
+  };
+  const take_trap = (error) => {
+    if (pending_trap && error instanceof WebAssembly.RuntimeError) {
+      error = pending_trap;
+      pending_trap = null;
+    }
+    return error;
+  };
+
   const log = (message) => {
     port.postMessage({
       method: "log",
@@ -162,7 +188,7 @@
       log(message);
 
       // This will stop execution of the current task.
-      throw new Trap("panic");
+      host_trap("panic");
     },
 
     /// Dump a stack trace into a text buffer. (The exact format is implementation-defined and varies by browser.)
@@ -197,7 +223,7 @@
         // Exec has been called and we should not return from the syscall. Trap() to collapse the call stack of the user
         // executable. When swallowed, run the new user executable that was already preloaded by wasm_load_executable().
         // This takes precedence of signal handlers or signal return - no reason to run any old user code!
-        throw new Trap("reload_program");
+        host_trap("reload_program");
       } else if (flow >= 1 && flow <= 3) {
         // First, handle any signal (possibly stacked). Then, handle any signal return (happens after stacked signals).
         // If exec() happens, we will slip out in the catch-else clause, ensuring the sigreturn does not proceed.
@@ -214,6 +240,8 @@
               throw new Error("Wasm function __libc_handle_signal() not defined!");
             }
           } catch (error) {
+            // signal_return is a thrown Trap (only libc's assembly is on the stack); anything else, including the
+            // RuntimeError of an exec() from a signal handler (host_trap), goes on up unchanged.
             if (error instanceof Trap && error.kind == "signal_return") {
               // ...restore signal frame.
               user_executable_imports.env.__stack_pointer.value = vmlinux_instance.exports.get_user_stack_pointer();
@@ -603,6 +631,7 @@
       };
 
       const user_executable_error = (error) => {
+        error = take_trap(error);
         if (error instanceof Trap) {
           if (error.kind == "reload_program") {
             // Someone called exec and the currently executing code should stop. We should run the new user code already

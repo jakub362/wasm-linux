@@ -5,13 +5,16 @@
 #include <QFile>
 #include <QProcess>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <unistd.h>
 
-static void onAbort(int)
+static void onAbort(int, siginfo_t *info, void *)
 {
-    static const char msg[] = "qprocesstest: SIGABRT\n";
-    ::write(2, msg, sizeof msg - 1);
+    char msg[160];
+    const int n = snprintf(msg, sizeof msg, "qprocesstest: SIGABRT from pid %d uid %d code %d (self %d)\n",
+                           info ? int(info->si_pid) : -1, info ? int(info->si_uid) : -1, info ? info->si_code : -99, int(::getpid()));
+    ::write(2, msg, n);
     if (::getenv("QPT_TRAP"))
         __builtin_trap(); // Wasm stack trace in the runtime log (WL_KEEP_NAMES=1)
     ::_exit(99);
@@ -19,10 +22,15 @@ static void onAbort(int)
 
 int main(int argc, char **argv)
 {
-    ::signal(SIGABRT, onAbort);
+    struct sigaction sa = {};
+    sa.sa_sigaction = onAbort;
+    sa.sa_flags = SA_SIGINFO;
+    ::sigaction(SIGABRT, &sa, nullptr);
     QCoreApplication app(argc, argv);
 
     QProcess p;
+    if (::getenv("QPT_FORWARD"))
+        p.setProcessChannelMode(QProcess::ForwardedChannels); // the child's messages reach the terminal
     p.start(QStringLiteral("/bin/echo"), {QStringLiteral("plain start ok")});
     qInfo() << "1 start:" << p.waitForStarted(20000) << p.error() << "pid" << p.processId();
     ::sleep(2);
