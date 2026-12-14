@@ -20,6 +20,14 @@ Desktop plumbing: threads, Unix sockets with fd passing, shared memory between p
 System V), epoll/eventfd/timerfd/signalfd, inotify, flock and 127.0.0.1 networking all work. `pkg install systest`
 checks them (step 2 of the KDE road).
 
+Separate address spaces ("MMU", work in progress, `docs/MMU.md`): with `echo 1 > /proc/sys/kernel/wasm_isolate`
+(or `wasm_isolate=1` on the kernel command line) every program started from then on runs in a WebAssembly
+memory of its own, so it can't read or overwrite another process's memory, and each process has its own
+address space from 0. The program's code runs at full speed (no measurable difference); the kernel copies
+data in and out of it. Works for terminal programs (`systest`: everything except shared memory between
+processes, which is next; threads, futexes, signals, sockets, exec, Qt's QProcess). Off by default until
+Wayland's shared memory and KWin work isolated too.
+
 Wayland: libwayland, wlroots and the stack under it (libdrm, pixman, libinput, xkbcommon, libseat...) are
 compiled to Wasm. `pkg install tinywl wl-demo`, open the Screen tab, run `startwl`: the tinywl compositor takes
 over the screen and shows the wl-demo window, which follows the mouse and keyboard (step 3 of the KDE road).
@@ -54,6 +62,7 @@ pkg doctor               # status of both modes
 build.sh                  fetch + build everything, assemble the website
 kernel/wasm-linux.config         kernel options added on top of the wasm32_nommu defconfig
 kernel/patches/           kernel fixes (applied with git am)
+docs/MMU.md               separate address spaces (a memory per process): design and status
 patches/busybox/          BusyBox fixes
 rootfs/                   files added to the system image (init, pkg, runner, profile)
 pkgtools/pkg-build        builds recipes into packages on the build machine
@@ -270,6 +279,16 @@ These go on top of linux-wasm and are worth sending upstream:
     at startup with a black screen, more often on a busy machine. Found with `STACKS` (KWin's main thread
     in `drm_read` under `DrmCommitThread::handlePing`) and `fdstat` (`pkg install systest`). The devices
     are opened non-blocking now.
+54. **A separate memory per process** (`kernel/patches/0009`, `web/linux*.js`, `docs/MMU.md`): Wasm has no
+    MMU, so on nommu Linux every process lives in the kernel's memory and sees all the others. With
+    `kernel.wasm_isolate=1` exec gives a program its own `WebAssembly.Memory`: user pointers become offsets
+    into it, `copy_{from,to}_user`, `clear_user` and the futex atomics go through the host, an isolated
+    process's mmaps take a gap in its own memory, the program file stays in kernel memory (each new thread
+    compiles from it), threads and vfork children get their process's memory, `/proc/PID/cmdline` of another
+    process is read through the page. The kernel's own nofault reads had to stop using `__get_user()` (it
+    read the process's memory: `getcwd` and `readlink` returned garbage). Chrome allows about 124 such
+    memories per tab; past that a program falls back to the kernel's memory. Shared mappings between
+    processes (memfd, shm, DRM buffers) are the next step.
 
 ## C++ (`wasm-c++`)
 

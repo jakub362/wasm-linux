@@ -6,6 +6,25 @@
   let arch_bits;
   let Ulong;
   let memory = null;  // Note: memory.buffer has to be re-accessed after growing the memory!
+
+  // Separate memory per process (docs/MMU.md). user_memory is the memory the current task's program runs in: its
+  // own WebAssembly.Memory when the process is isolated (kernel.wasm_isolate), else the kernel's memory (nommu: all
+  // processes share it). The kernel reaches an isolated process's memory only through the wasm_user_* callbacks.
+  let user_memory = null;
+  let user_mm = 0;  // the mm (struct mm_struct *) user_memory belongs to, when isolated
+  const user_mem = () => user_memory || memory;
+  let user_u8_cache = null;
+  const user_u8 = () => {
+    const buffer = user_mem().buffer;
+    if (!user_u8_cache || user_u8_cache.buffer !== buffer) user_u8_cache = new Uint8Array(buffer);
+    return user_u8_cache;
+  };
+  let kernel_u8_cache = null;
+  const kernel_u8 = () => {
+    const buffer = memory.buffer;
+    if (!kernel_u8_cache || kernel_u8_cache.buffer !== buffer) kernel_u8_cache = new Uint8Array(buffer);
+    return kernel_u8_cache;
+  };
   let locks = null;
   let input_ring = null;  // Wasm Linux: shared input event ring (see linux.js).
   const text_decoder = new TextDecoder("utf-8");
@@ -139,7 +158,7 @@
     },
 
     /// Creation of tasks on our end. Runs them too.
-    wasm_create_and_run_task: (prev_task, new_task, name, bin_start, bin_end, data_start, table_start) => {
+    wasm_create_and_run_task: (prev_task, new_task, name, bin_start, bin_end, data_start, table_start, mm, isolated) => {
       // Tell main to create the new task, and then run it for the first time!
       port.postMessage({
         method: "create_and_run_task",
@@ -154,6 +173,8 @@
           data_start: data_start,
           table_start: table_start,
         } : null,
+        // An isolated process's threads (and a vfork child before exec) run in its memory (main keeps them by mm).
+        mm: isolated ? Number(mm) : 0,
       });
 
       // Serialize this (old) task.
@@ -201,6 +222,110 @@
         memory_u8.set(encoded, stack_trace);
         memory_u8[stack_trace + encoded.length] = 0;
       }
+    },
+
+    // Separate memory per process (docs/MMU.md, kernel arch/wasm/include/asm/wasm.h).
+
+    /// exec made mm the current task's address space: give it a memory of its own if asked and possible.
+    wasm_user_activate: (mm, isolated) => {
+      if (isolated) {
+        try {
+          // Addresses up to 2 GiB (WASM_USER_LIMIT in mm/nommu.c); the kernel grows it with wasm_user_reserve().
+          const own = new WebAssembly.Memory({ initial: 1, maximum: 32768, shared: true });
+          user_memory = own;
+          user_mm = Number(mm);
+          port.postMessage({ method: "register_mm", mm: user_mm, memory: own });
+          return 1;
+        } catch (error) {
+          // The browser allows only so many memories (about 124 in Chrome): fall back to the kernel's.
+          log("No memory of its own for a new process (" + error.message + "); it shares the kernel's.");
+        }
+      }
+      user_memory = null;
+      user_mm = 0;
+      return 0;
+    },
+
+    /// mm is gone; main can forget its memory (the garbage collector frees it).
+    wasm_user_release: (mm) => {
+      port.postMessage({ method: "release_mm", mm: Number(mm) });
+    },
+
+    wasm_user_copy: (kaddr, uaddr, n, to_user) => {
+      const u = user_u8();
+      const k = kernel_u8();
+      const user = Number(uaddr), kernel = Number(kaddr), count = Number(n);
+      const ok = Math.max(0, Math.min(count, u.length - user));
+      if (ok > 0) {
+        if (to_user) u.set(k.subarray(kernel, kernel + ok), user);
+        else k.set(u.subarray(user, user + ok), kernel);
+      }
+      return count - ok;
+    },
+
+    wasm_user_clear: (uaddr, n) => {
+      const u = user_u8();
+      const user = Number(uaddr), count = Number(n);
+      const ok = Math.max(0, Math.min(count, u.length - user));
+      if (ok > 0) u.fill(0, user, user + ok);
+      return count - ok;
+    },
+
+    wasm_user_move: (dst, src, n) => {
+      const u = user_u8();
+      const d = Number(dst), from = Number(src), count = Number(n);
+      if (d + count > u.length || from + count > u.length) return count;
+      u.copyWithin(d, from, from + count);
+      return 0;
+    },
+
+    wasm_user_reserve: (end) => {
+      const own = user_mem();
+      const pages = Math.ceil(Number(end) / 0x10000);
+      const have = own.buffer.byteLength / 0x10000;
+      if (pages > have) {
+        try {
+          own.grow(pages - have);
+        } catch (error) {
+          return -12;  // ENOMEM
+        }
+      }
+      return 0;
+    },
+
+    /// Futex atomics on the u32 at uaddr (see asm/futex.h): returns the old value through oval (kernel memory).
+    wasm_user_atomic: (op, oparg, oval, uaddr) => {
+      const user = Number(uaddr);
+      const u32 = new Int32Array(user_mem().buffer);
+      if (user & 3 || user + 4 > u32.length * 4) return -14;  // EFAULT
+      const i = user >> 2, arg = oparg | 0;
+      const k = new DataView(memory.buffer);
+      let old;
+      switch (op) {
+        case 0: old = Atomics.exchange(u32, i, arg); break;     // FUTEX_OP_SET
+        case 1: old = Atomics.add(u32, i, arg); break;          // FUTEX_OP_ADD
+        case 2: old = Atomics.or(u32, i, arg); break;           // FUTEX_OP_OR
+        case 3: old = Atomics.and(u32, i, ~arg); break;         // FUTEX_OP_ANDN
+        case 4: old = Atomics.xor(u32, i, arg); break;          // FUTEX_OP_XOR
+        case 100: old = Atomics.compareExchange(u32, i, k.getInt32(Number(oval), true), arg); break;  // cmpxchg
+        default: return -38;  // ENOSYS
+      }
+      k.setInt32(Number(oval), old, true);
+      return 0;
+    },
+
+    /// Copy between kernel memory and the memory of mm, maybe another process's (/proc/PID/cmdline, ptrace).
+    wasm_user_access_remote: (mm, uaddr, kaddr, len, write) => {
+      if (user_mm && Number(mm) == user_mm) {
+        const left = host_callbacks.wasm_user_copy(kaddr, uaddr, len, write);
+        return Number(len) - Number(left);
+      }
+      // Only main knows every process's memory: ask it, and wait (like console reads).
+      const flag = new Int32Array(new SharedArrayBuffer(8));
+      port.postMessage({ method: "user_access_remote", mm: Number(mm), uaddr: Number(uaddr), kaddr: Number(kaddr),
+                         len: Number(len), write: write, flag: flag });
+      Atomics.wait(flag, 0, 0);
+      return Atomics.load(flag, 1);
     },
 
     /// Replace the currently executing image (kthread spawning init, or user process) with a new user process image.
@@ -370,6 +495,8 @@
 
       runner_name = message.runner_name;
       memory = message.memory;
+      user_memory = message.user_memory || null;  // the process's own memory, for a task of an isolated process
+      user_mm = message.user_memory ? message.mm : 0;
       input_ring = message.input_ring;
       locks = message.locks;
       switch_to_last_task = message.last_task; // Only defined for tasks and CPU 0 (init task).
@@ -490,7 +617,7 @@
 
         user_executable_imports = {
           env: {
-            memory: memory,
+            memory: user_mem(),
             __memory_base: new WebAssembly.Global({ value: 'i' + arch_bits, mutable: false }, Ulong(user_executable_params.data_start)),
             __stack_pointer: new WebAssembly.Global({ value: 'i' + arch_bits, mutable: true }, stack_pointer),
             // (__indirect_function_table is added below, sized for the program.)
@@ -534,7 +661,7 @@
                 return 0;
               }
               const start = Number(in_ptr);
-              const input = new Uint8Array(memory.buffer).slice(start, start + Number(in_len));
+              const input = user_u8().slice(start, start + Number(in_len));
               const flag = new Int32Array(new SharedArrayBuffer(8));
               port.postMessage({
                 method: "host_call",
@@ -542,6 +669,7 @@
                 input: input,
                 out_ptr: Number(out_ptr),
                 out_cap: Number(out_cap),
+                memory: user_mem(),
                 flag: flag,
               });
               Atomics.wait(flag, 0, 0);

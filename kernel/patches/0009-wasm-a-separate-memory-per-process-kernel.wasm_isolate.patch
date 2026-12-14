@@ -1,0 +1,868 @@
+From a8e4854513ba110637f4cbf0435398f53c6c9585 Mon Sep 17 00:00:00 2001
+From: Wasm-Linux <wasm-linux@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 15:05:24 +0100
+Subject: [PATCH 9/9] wasm: a separate memory per process (kernel.wasm_isolate)
+
+With kernel.wasm_isolate=1 (sysctl, or wasm_isolate=1 on the command
+line) a program started by exec gets a Wasm memory of its own instead of
+living in the kernel's memory like every process on a nommu system: it
+can't address another process's memory or the kernel's, and every
+process has its own address space starting at 0. Code runs at full speed;
+the kernel moves data in and out of the process's memory through the host
+(docs/MMU.md in wasm-linux).
+
+- mm_context_t: isolated flag, the program file kept in kernel memory.
+- activate_mm()/destroy_context(): the host creates and drops the memory
+  (it may refuse, e.g. Chrome allows ~124 memories; the process then uses
+  the kernel's memory as before).
+- uaccess: no more UACCESS_MEMCPY; raw_copy_{from,to}_user, __clear_user
+  and the futex atomics go through the host for isolated processes.
+  __{get,put}_kernel_nofault access kernel memory directly (the generic
+  ones use __get_user(), which read the process's memory: d_path() names
+  were garbage).
+- nommu mmap: an isolated process's private mappings take the first gap
+  between its VMAs (64 KiB..2 GiB) in its own memory, zeroed or read from
+  the file there; such regions stay out of the global region tree. Shared
+  read-only file mappings and shared anonymous ones become private copies;
+  writable shared file mappings fail with ENODEV for now.
+- binfmt_wasm: the program file is read into kernel memory (the host
+  compiles each thread's instance from it); data and stack are mappings in
+  the process's memory.
+- access_remote_vm() (/proc/PID/cmdline, ptrace) asks the host; GUP fails.
+- wasm_create_and_run_task() passes the mm so a new thread (or a vfork
+  child) runs in its process's memory.
+---
+ arch/wasm/Kconfig                   |   1 -
+ arch/wasm/include/asm/futex.h       |  25 ++++
+ arch/wasm/include/asm/mmu.h         |  23 ++++
+ arch/wasm/include/asm/mmu_context.h |  44 +++++++
+ arch/wasm/include/asm/uaccess.h     |  44 +++++++
+ arch/wasm/include/asm/wasm.h        |  45 +++++++-
+ arch/wasm/kernel/Makefile           |   1 +
+ arch/wasm/kernel/process.c          |  44 ++++++-
+ arch/wasm/kernel/uaccess.c          |  50 ++++++++
+ fs/binfmt_wasm.c                    |  60 ++++++++--
+ include/linux/mm_types.h            |   2 +
+ mm/gup.c                            |   7 ++
+ mm/nommu.c                          | 170 ++++++++++++++++++++++++++--
+ 13 files changed, 494 insertions(+), 22 deletions(-)
+ create mode 100644 arch/wasm/include/asm/mmu.h
+ create mode 100644 arch/wasm/include/asm/uaccess.h
+ create mode 100644 arch/wasm/kernel/uaccess.c
+
+diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
+index 7a90e9987..d30bc838f 100644
+--- a/arch/wasm/Kconfig
++++ b/arch/wasm/Kconfig
+@@ -20,7 +20,6 @@ config WASM
+ 
+ 	select THREAD_INFO_IN_TASK
+ 	select GENERIC_SMP_IDLE_THREAD
+-	select UACCESS_MEMCPY
+ 	select ARCH_USE_QUEUED_RWLOCKS
+ 	select GENERIC_CPU_DEVICES
+ 	select GENERIC_CSUM
+diff --git a/arch/wasm/include/asm/futex.h b/arch/wasm/include/asm/futex.h
+index 05f901e4e..f06a1c590 100644
+--- a/arch/wasm/include/asm/futex.h
++++ b/arch/wasm/include/asm/futex.h
+@@ -6,6 +6,7 @@
+ #include <linux/futex.h>
+ #include <linux/uaccess.h>
+ #include <asm/errno.h>
++#include <asm/wasm.h>
+ 
+ #define FUTEX_MAX_LOOPS	128
+ 
+@@ -18,6 +19,16 @@ static inline int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr,
+ 	if (!access_ok(uaddr, sizeof(u32)))
+ 		return -EFAULT;
+ 
++	/* An isolated process's memory is only reachable through the host. */
++	if (wasm_user_isolated()) {
++		expected = oldval;
++		if (wasm_user_atomic(WASM_USER_CMPXCHG, newval, &expected,
++				     (unsigned long)uaddr))
++			return -EFAULT;
++		*uval = expected;
++		return 0;
++	}
++
+ 	for (loops = 0; loops < FUTEX_MAX_LOOPS; ++loops) {
+ 		expected = oldval;
+ 		if (__atomic_compare_exchange_n((volatile u32 *)uaddr,
+@@ -37,6 +48,20 @@ static inline int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval,
+ 	if (!access_ok(uaddr, sizeof(u32)))
+ 		return -EFAULT;
+ 
++	if (wasm_user_isolated()) {
++		switch (op) {
++		case FUTEX_OP_SET:
++		case FUTEX_OP_ADD:
++		case FUTEX_OP_OR:
++		case FUTEX_OP_ANDN:
++		case FUTEX_OP_XOR:
++			return wasm_user_atomic(op, oparg, (u32 *)oval,
++						(unsigned long)uaddr);
++		default:
++			return -ENOSYS;
++		}
++	}
++
+ 	switch (op) {
+ 	case FUTEX_OP_SET:
+ 		*oval = __atomic_exchange_n(
+diff --git a/arch/wasm/include/asm/mmu.h b/arch/wasm/include/asm/mmu.h
+new file mode 100644
+index 000000000..590a52761
+--- /dev/null
++++ b/arch/wasm/include/asm/mmu.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef _ASM_WASM_MMU_H
++#define _ASM_WASM_MMU_H
++
++#ifndef __ASSEMBLY__
++/*
++ * Wasm Linux has no MMU. A process either uses the kernel's memory like on
++ * any nommu system (all processes see each other), or, when isolated, a Wasm
++ * memory of its own that only its own code addresses: the kernel reaches it
++ * through the host (asm/uaccess.h). See docs/MMU.md in wasm-linux.
++ */
++typedef struct {
++	unsigned long		end_brk;
++	/* Nonzero: user addresses are offsets into this mm's own memory. */
++	unsigned int		isolated;
++	/* Isolated only: the program's module bytes, kept in kernel memory. */
++	void			*image;
++	unsigned long		image_size;
++} mm_context_t;
++#endif
++
++#endif /* _ASM_WASM_MMU_H */
+diff --git a/arch/wasm/include/asm/mmu_context.h b/arch/wasm/include/asm/mmu_context.h
+index e9414c5c0..86b06bf2f 100644
+--- a/arch/wasm/include/asm/mmu_context.h
++++ b/arch/wasm/include/asm/mmu_context.h
+@@ -3,6 +3,50 @@
+ #ifndef _ASM_WASM_MMU_CONTEXT_H
+ #define _ASM_WASM_MMU_CONTEXT_H
+ 
++#include <linux/mm_types.h>
++#include <asm/wasm.h>
++
++/* kernel.wasm_isolate: new programs get a memory of their own (asm/mmu.h). */
++extern int wasm_isolate;
++
++void wasm_mm_release_image(struct mm_struct *mm);
++
++#define init_new_context init_new_context
++static inline int init_new_context(struct task_struct *tsk,
++				   struct mm_struct *mm)
++{
++	/*
++	 * Only exec makes new address spaces here (nommu has no fork), and
++	 * activate_mm() below is where the host gives it a memory, or not.
++	 */
++	mm->context.isolated = READ_ONCE(wasm_isolate) ? 1 : 0;
++	mm->context.image = NULL;
++	mm->context.image_size = 0;
++	return 0;
++}
++
++#define destroy_context destroy_context
++static inline void destroy_context(struct mm_struct *mm)
++{
++	if (mm->context.isolated)
++		wasm_user_release(mm);
++	wasm_mm_release_image(mm);
++}
++
++/*
++ * exec switched the current task to a new mm: from here on, user addresses
++ * of this task are in the new mm's memory. The host may refuse a separate
++ * memory (a browser allows only so many), then the process uses the kernel's
++ * memory like on any nommu system.
++ */
++#define activate_mm activate_mm
++static inline void activate_mm(struct mm_struct *prev_mm,
++			       struct mm_struct *next_mm)
++{
++	next_mm->context.isolated =
++		wasm_user_activate(next_mm, next_mm->context.isolated) ? 1 : 0;
++}
++
+ #include <asm-generic/nommu_context.h>
+ 
+ #endif /* _ASM_WASM_MMU_CONTEXT_H */
+diff --git a/arch/wasm/include/asm/uaccess.h b/arch/wasm/include/asm/uaccess.h
+new file mode 100644
+index 000000000..8eb2aa8d1
+--- /dev/null
++++ b/arch/wasm/include/asm/uaccess.h
+@@ -0,0 +1,44 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef _ASM_WASM_UACCESS_H
++#define _ASM_WASM_UACCESS_H
++
++/*
++ * User memory is either the kernel's memory (nommu: user pointers are kernel
++ * addresses) or, for an isolated process, its own Wasm memory, which only the
++ * host can reach. These are out of line so both cases share one entry.
++ */
++unsigned long raw_copy_from_user(void *to, const void __user *from,
++				 unsigned long n);
++unsigned long raw_copy_to_user(void __user *to, const void *from,
++			       unsigned long n);
++unsigned long __clear_user(void __user *to, unsigned long n);
++#define __clear_user __clear_user
++
++/* Is the current task's user memory a separate (isolated) memory? */
++bool wasm_user_isolated(void);
++
++/*
++ * Kernel memory is always the kernel's: without these, the generic versions
++ * go through __get_user()/__put_user() and so would read an isolated
++ * process's memory instead (d_path() names came out as garbage).
++ */
++#include <linux/unaligned.h>
++
++#define __get_kernel_nofault(dst, src, type, err_label)			\
++do {									\
++	*((type *)dst) = get_unaligned((type *)(src));			\
++	if (0) /* make sure the label looks used to the compiler */	\
++		goto err_label;						\
++} while (0)
++
++#define __put_kernel_nofault(dst, src, type, err_label)			\
++do {									\
++	put_unaligned(*((type *)src), (type *)(dst));			\
++	if (0) /* make sure the label looks used to the compiler */	\
++		goto err_label;						\
++} while (0)
++
++#include <asm-generic/uaccess.h>
++
++#endif /* _ASM_WASM_UACCESS_H */
+diff --git a/arch/wasm/include/asm/wasm.h b/arch/wasm/include/asm/wasm.h
+index 36fd7b70c..e7b0979dc 100644
+--- a/arch/wasm/include/asm/wasm.h
++++ b/arch/wasm/include/asm/wasm.h
+@@ -3,6 +3,8 @@
+ #ifndef _ASM_WASM_WASM_H
+ #define _ASM_WASM_WASM_H
+ 
++#include <linux/types.h>
++
+ /* These are symbols imported from the Wasm host. */
+ 
+ extern void wasm_panic(const char *msg);
+@@ -11,10 +13,18 @@ extern void wasm_dump_stacktrace(char* buffer, unsigned long max_size);
+ extern void wasm_start_cpu(unsigned int cpu, struct task_struct *idle_task);
+ extern void wasm_stop_cpu(unsigned int cpu);
+ 
++struct task_struct;
++struct mm_struct;
++
++/*
++ * mm: the new task's address space (NULL for kthreads); the host gives the
++ * task that mm's memory when it is isolated (asm/mmu.h).
++ */
+ extern struct task_struct *wasm_create_and_run_task(
+ 	struct task_struct *prev_task, struct task_struct *new_task,
+ 	const char *name, unsigned long bin_start, unsigned long bin_end,
+-	unsigned long data_start, unsigned long table_start);
++	unsigned long data_start, unsigned long table_start,
++	struct mm_struct *mm, int isolated);
+ extern void wasm_release_task(struct task_struct *dead_task);
+ extern struct task_struct *wasm_serialize_tasks(struct task_struct *prev_task,
+ 	struct task_struct *next_task);
+@@ -25,4 +35,37 @@ extern void wasm_reload_program(void);
+ 
+ extern void wasm_clone_callback(void);
+ 
++/*
++ * Separate memory per process (asm/mmu.h, asm/uaccess.h). All work on the
++ * current task's user memory, which the host switches in wasm_user_activate().
++ */
++
++/* exec made mm current: returns nonzero if mm got a memory of its own. */
++extern int wasm_user_activate(struct mm_struct *mm, int isolated);
++/* mm is gone: the host can drop its memory. */
++extern void wasm_user_release(struct mm_struct *mm);
++/* Copy n bytes between kernel memory and user memory; returns bytes left. */
++extern unsigned long wasm_user_copy(void *kaddr, unsigned long uaddr,
++				    unsigned long n, int to_user);
++/* Zero n bytes of user memory; returns bytes left. */
++extern unsigned long wasm_user_clear(unsigned long uaddr, unsigned long n);
++/* memmove() within user memory; returns bytes left. */
++extern unsigned long wasm_user_move(unsigned long dst, unsigned long src,
++				    unsigned long n);
++/* Make user memory at least end bytes long: 0, or -ENOMEM. */
++extern int wasm_user_reserve(unsigned long end);
++/*
++ * Atomic on the u32 at uaddr: FUTEX_OP_SET/ADD/OR/ANDN/XOR with oparg, or
++ * WASM_USER_CMPXCHG (oparg: new value, *oval: expected in, old value out).
++ * Returns 0, or -EFAULT.
++ */
++/*
++ * Copy len bytes between kaddr (kernel) and uaddr in the memory of mm, which
++ * may be another process's (/proc/PID/cmdline, ptrace). Returns bytes copied.
++ */
++extern int wasm_user_access_remote(struct mm_struct *mm, unsigned long uaddr,
++				   void *kaddr, int len, int write);
++#define WASM_USER_CMPXCHG 100
++extern int wasm_user_atomic(int op, u32 oparg, u32 *oval, unsigned long uaddr);
++
+ #endif /* _ASM_WASM_WASM_H */
+diff --git a/arch/wasm/kernel/Makefile b/arch/wasm/kernel/Makefile
+index 787a7c00e..626d38d03 100644
+--- a/arch/wasm/kernel/Makefile
++++ b/arch/wasm/kernel/Makefile
+@@ -19,6 +19,7 @@ obj-y += sys_wasm.o
+ obj-y += syscall_table.o
+ obj-y += time.o
+ obj-y += traps.o
++obj-y += uaccess.o
+ 
+ ifndef CONFIG_64BIT
+ obj-y += sys_wasm32.o
+diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
+index f4ff57bdc..47e6b3796 100644
+--- a/arch/wasm/kernel/process.c
++++ b/arch/wasm/kernel/process.c
+@@ -1,5 +1,9 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
+ 
++#include <linux/sysctl.h>
++#include <linux/moduleparam.h>
++#include <linux/slab.h>
++#include <linux/mm.h>
+ #include <linux/entry-common.h>
+ #include <linux/ptrace.h>
+ #include <linux/sched.h>
+@@ -75,7 +79,8 @@ __switch_to(struct task_struct *prev_task, struct task_struct *next_task)
+ 
+ 		/* This is called instead of serialize the first time. */
+ 		last_task = wasm_create_and_run_task(prev_task, next_task, name,
+-			bin_start, bin_end, data_start, 0U);
++			bin_start, bin_end, data_start, 0U, next_task->mm,
++			next_task->mm ? (int)next_task->mm->context.isolated : 0);
+ 	} else {
+ 		last_task = wasm_serialize_tasks(prev_task, next_task);
+ 	}
+@@ -314,3 +319,40 @@ void show_stack(struct task_struct *task, unsigned long *stack,
+ 	}
+ 	kfree(stack_trace);
+ }
++
++/*
++ * Separate memory per process (asm/mmu.h). kernel.wasm_isolate = 1: programs
++ * started from now on get a Wasm memory of their own; 0 (default): they use
++ * the kernel's memory, as on any nommu system.
++ */
++int wasm_isolate;
++/* Also settable on the kernel command line: wasm_isolate=1. */
++core_param(wasm_isolate, wasm_isolate, int, 0644);
++
++static const struct ctl_table wasm_isolate_table[] = {
++	{
++		.procname	= "wasm_isolate",
++		.data		= &wasm_isolate,
++		.maxlen		= sizeof(int),
++		.mode		= 0644,
++		.proc_handler	= proc_dointvec_minmax,
++		.extra1		= SYSCTL_ZERO,
++		.extra2		= SYSCTL_ONE,
++	},
++};
++
++static int __init wasm_isolate_sysctl_init(void)
++{
++	register_sysctl_init("kernel", wasm_isolate_table);
++	return 0;
++}
++core_initcall(wasm_isolate_sysctl_init);
++
++void wasm_mm_release_image(struct mm_struct *mm)
++{
++	if (mm->context.image) {
++		free_pages_exact(mm->context.image, mm->context.image_size);
++		mm->context.image = NULL;
++		mm->context.image_size = 0;
++	}
++}
+diff --git a/arch/wasm/kernel/uaccess.c b/arch/wasm/kernel/uaccess.c
+new file mode 100644
+index 000000000..879730a39
+--- /dev/null
++++ b/arch/wasm/kernel/uaccess.c
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * User memory access. A nommu process's user addresses are kernel addresses;
++ * an isolated process (asm/mmu.h, kernel.wasm_isolate) has a Wasm memory of
++ * its own that only the host can reach, so copies go through the host.
++ */
++
++#include <linux/sched.h>
++#include <linux/mm_types.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/export.h>
++#include <asm/wasm.h>
++
++bool wasm_user_isolated(void)
++{
++	struct mm_struct *mm = current->mm;
++
++	return mm && mm->context.isolated;
++}
++EXPORT_SYMBOL(wasm_user_isolated);
++
++unsigned long raw_copy_from_user(void *to, const void __user *from,
++				 unsigned long n)
++{
++	if (wasm_user_isolated())
++		return wasm_user_copy(to, (unsigned long)from, n, 0);
++	memcpy(to, (const void __force *)from, n);
++	return 0;
++}
++EXPORT_SYMBOL(raw_copy_from_user);
++
++unsigned long raw_copy_to_user(void __user *to, const void *from,
++			       unsigned long n)
++{
++	if (wasm_user_isolated())
++		return wasm_user_copy((void *)from, (unsigned long)to, n, 1);
++	memcpy((void __force *)to, from, n);
++	return 0;
++}
++EXPORT_SYMBOL(raw_copy_to_user);
++
++unsigned long __clear_user(void __user *to, unsigned long n)
++{
++	if (wasm_user_isolated())
++		return wasm_user_clear((unsigned long)to, n);
++	memset((void __force *)to, 0, n);
++	return 0;
++}
++EXPORT_SYMBOL(__clear_user);
+diff --git a/fs/binfmt_wasm.c b/fs/binfmt_wasm.c
+index 7fb9fd8e6..f964e23f6 100644
+--- a/fs/binfmt_wasm.c
++++ b/fs/binfmt_wasm.c
+@@ -103,7 +103,8 @@ static int create_wasm_tables(struct linux_binprm *bprm, unsigned long arg_start
+ 		return -EFAULT;
+ 	current->mm->env_end = (unsigned long)p;
+ 
+-	memcpy(sp, wasm_auxv, sizeof(wasm_auxv));
++	if (copy_to_user(sp, wasm_auxv, sizeof(wasm_auxv)))
++		return -EFAULT;
+ 
+ 	return 0;
+ }
+@@ -142,6 +143,19 @@ wasm_consume_varU32(char **bufp, unsigned int *output, unsigned long count)
+ 	return !(chunk & 0x80);
+ }
+ 
++/*
++ * A byte of the program file: in the process's memory (a nommu mapping), or,
++ * for a process with a memory of its own (asm/mmu.h), in a kernel buffer.
++ */
++static int image_get(unsigned char *out, unsigned long p)
++{
++	if (current->mm->context.isolated) {
++		*out = *(unsigned char *)p;
++		return 0;
++	}
++	return get_user(*out, (unsigned char __user *)p);
++}
++
+ /*
+  * User data version of wasm_consume_varU32.
+  */
+@@ -155,7 +169,7 @@ static bool wasm_consume_varU32_user(
+ 	int shift = 0;
+ 
+ 	while (buf != end) {
+-		if (get_user(chunk, (unsigned char __user *)(buf++)))
++		if (image_get(&chunk, buf++))
+ 			return false;
+ 
+ 		result |= (chunk & 0x7F) << shift;
+@@ -249,12 +263,36 @@ static int load_wasm_file(struct linux_binprm *bprm, unsigned long extra_stack)
+ 	set_personality(PER_LINUX_32BIT);
+ 	setup_new_exec(bprm);
+ 
+-	whole_start = vm_mmap(bprm->file, 0, whole_size,
+-			PROT_READ | PROT_EXEC, MAP_PRIVATE, 0);
+-	if (!whole_start || IS_ERR_VALUE(whole_start)) {
+-		ret = whole_start ? (int)whole_start : -ENOMEM;
+-		pr_err("Unable to mmap process binary, errno: %d\n", ret);
+-		return ret;
++	if (current->mm->context.isolated) {
++		/*
++		 * A process with a memory of its own (asm/mmu.h): the program
++		 * file stays in kernel memory, where the host compiles it from
++		 * (also for each new thread); only data and stack go into the
++		 * process's memory.
++		 */
++		void *image = alloc_pages_exact(whole_size,
++						GFP_KERNEL | __GFP_NOWARN);
++		loff_t pos = 0;
++		ssize_t n;
++
++		if (!image)
++			return -ENOMEM;
++		n = kernel_read(bprm->file, image, whole_size, &pos);
++		if (n != whole_size) {
++			free_pages_exact(image, whole_size);
++			return n < 0 ? (int)n : -EIO;
++		}
++		current->mm->context.image = image;
++		current->mm->context.image_size = whole_size;
++		whole_start = (unsigned long)image;
++	} else {
++		whole_start = vm_mmap(bprm->file, 0, whole_size,
++				PROT_READ | PROT_EXEC, MAP_PRIVATE, 0);
++		if (!whole_start || IS_ERR_VALUE(whole_start)) {
++			ret = whole_start ? (int)whole_start : -ENOMEM;
++			pr_err("Unable to mmap process binary, errno: %d\n", ret);
++			return ret;
++		}
+ 	}
+ 	whole_end = whole_start + whole_size;
+ 
+@@ -268,7 +306,7 @@ static int load_wasm_file(struct linux_binprm *bprm, unsigned long extra_stack)
+ 			pr_err("No dylink.0 subsection id");
+ 			ret = -ENOEXEC;
+ 			goto out_unmap;
+-		} else if (get_user(subsection_id, (u8 __user *)(whole_p++))) {
++		} else if (image_get(&subsection_id, whole_p++)) {
+ 			pr_err("Failed to read dylink.0 subsection id");
+ 			ret = -EFAULT;
+ 			goto out_unmap;
+@@ -392,7 +430,9 @@ static int load_wasm_file(struct linux_binprm *bprm, unsigned long extra_stack)
+ 	return 0;
+ 
+ out_unmap:
+-	vm_munmap(whole_start, whole_size);
++	if (!current->mm->context.isolated)
++		vm_munmap(whole_start, whole_size);
++	/* (an isolated image is freed with the mm) */
+ 	if (data_start)
+ 		vm_munmap(data_start, data_size);
+ 	return ret;
+diff --git a/include/linux/mm_types.h b/include/linux/mm_types.h
+index 3cc8ae722..83f7cab89 100644
+--- a/include/linux/mm_types.h
++++ b/include/linux/mm_types.h
+@@ -713,6 +713,8 @@ struct vm_region {
+ 	int		vm_usage;	/* region usage count (access under nommu_region_sem) */
+ 	bool		vm_icache_flushed : 1; /* true if the icache has been flushed for
+ 						* this region */
++	bool		vm_isolated : 1; /* Wasm: in a process's own memory, not in
++					  * the global region tree (asm/mmu.h) */
+ };
+ 
+ #ifdef CONFIG_USERFAULTFD
+diff --git a/mm/gup.c b/mm/gup.c
+index 8e7dc2c6e..4e176384e 100644
+--- a/mm/gup.c
++++ b/mm/gup.c
+@@ -2017,6 +2017,13 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
+ 		    !(vm_flags & vma->vm_flags))
+ 			break;
+ 
++		/*
++		 * Wasm: a process with a memory of its own (asm/mmu.h) has no
++		 * kernel pages behind its addresses.
++		 */
++		if (vma->vm_region && vma->vm_region->vm_isolated)
++			break;
++
+ 		if (pages) {
+ 			pages[i] = virt_to_page((void *)start);
+ 			if (pages[i])
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 6aed0f1c7..9a01d19e3 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -38,6 +38,9 @@
+ #include <linux/uaccess.h>
+ #include <linux/uio.h>
+ #include <asm/tlb.h>
++#ifdef CONFIG_WASM
++#include <asm/wasm.h>
++#endif
+ #include <asm/tlbflush.h>
+ #include <asm/mmu_context.h>
+ #include "internal.h"
+@@ -492,6 +495,15 @@ static void add_nommu_region(struct vm_region *region)
+ 	struct vm_region *pregion;
+ 	struct rb_node **p, *parent;
+ 
++	/*
++	 * Wasm: a region in an isolated process's own memory has an address
++	 * that means nothing outside that process; other processes' regions
++	 * may start at the same address. Such regions are never shared, so
++	 * they stay out of the global tree.
++	 */
++	if (region->vm_isolated)
++		return;
++
+ 	validate_nommu_regions();
+ 
+ 	parent = NULL;
+@@ -520,6 +532,8 @@ static void add_nommu_region(struct vm_region *region)
+  */
+ static void delete_nommu_region(struct vm_region *region)
+ {
++	if (region->vm_isolated)
++		return;
+ 	BUG_ON(!nommu_region_tree.rb_node);
+ 
+ 	validate_nommu_regions();
+@@ -549,7 +563,7 @@ static void free_page_series(unsigned long from, unsigned long to)
+ static void __put_nommu_region(struct vm_region *region)
+ 	__releases(nommu_region_sem)
+ {
+-	BUG_ON(!nommu_region_tree.rb_node);
++	BUG_ON(!region->vm_isolated && !nommu_region_tree.rb_node);
+ 
+ 	if (--region->vm_usage == 0) {
+ 		if (region->vm_top > region->vm_start)
+@@ -560,8 +574,9 @@ static void __put_nommu_region(struct vm_region *region)
+ 			fput(region->vm_file);
+ 
+ 		/* IO memory and memory shared directly out of the pagecache
+-		 * from ramfs/tmpfs mustn't be released here */
+-		if (region->vm_flags & VM_MAPPED_COPY)
++		 * from ramfs/tmpfs mustn't be released here; an isolated
++		 * process's memory holds no kernel pages */
++		if ((region->vm_flags & VM_MAPPED_COPY) && !region->vm_isolated)
+ 			free_page_series(region->vm_start, region->vm_top);
+ 		kmem_cache_free(vm_region_jar, region);
+ 	} else {
+@@ -930,6 +945,101 @@ static int do_mmap_shared_file(struct vm_area_struct *vma)
+ /*
+  * set up a private mapping or an anonymous shared mapping
+  */
++/*
++ * Wasm: an isolated process (asm/mmu.h) keeps its mappings in its own memory.
++ * Its addresses are offsets into that memory, so a new mapping goes into the
++ * first gap between the mm's VMAs, above the first 64 KiB (so NULL pointers
++ * hit nothing) and below 2 GiB (the memory's maximum).
++ */
++#define WASM_USER_BASE	0x10000UL
++#define WASM_USER_LIMIT	0x80000000UL
++
++static unsigned long wasm_user_find_gap(struct mm_struct *mm, unsigned long len)
++{
++	struct vm_area_struct *vma;
++	unsigned long start = WASM_USER_BASE;
++	VMA_ITERATOR(vmi, mm, 0);
++
++	for_each_vma(vmi, vma) {
++		unsigned long top = PAGE_ALIGN(max(vma->vm_end,
++						   vma->vm_region->vm_top));
++
++		if (top <= start)
++			continue;
++		if (vma->vm_start >= start + len)
++			break;
++		start = top;
++	}
++	if (start + len < start || start + len > WASM_USER_LIMIT)
++		return 0;
++	return start;
++}
++
++static int do_mmap_private_isolated(struct vm_area_struct *vma,
++				    struct vm_region *region,
++				    unsigned long len)
++{
++	unsigned long base, done = 0;
++	void *buf;
++	int ret;
++
++	base = wasm_user_find_gap(current->mm, len);
++	if (!base || wasm_user_reserve(base + len))
++		return -ENOMEM;
++
++	vm_flags_set(vma, VM_MAPPED_COPY);
++	region->vm_flags = vma->vm_flags;
++	region->vm_start = base;
++	region->vm_end   = base + len;
++	region->vm_top   = base + len;
++	vma->vm_start = base;
++	vma->vm_end   = base + len;
++
++	if (!vma->vm_file) {
++		vma_set_anonymous(vma);
++		return 0;
++	}
++
++	/* read the contents of the file into the process's memory */
++	buf = kmalloc(SZ_64K, GFP_KERNEL);
++	if (!buf) {
++		ret = -ENOMEM;
++		goto error;
++	}
++	{
++		loff_t fpos = (loff_t)vma->vm_pgoff << PAGE_SHIFT;
++
++		while (done < len) {
++			ret = kernel_read(vma->vm_file, buf,
++					  min_t(unsigned long, SZ_64K, len - done),
++					  &fpos);
++			if (ret < 0) {
++				kfree(buf);
++				goto error;
++			}
++			if (ret == 0)
++				break;
++			if (copy_to_user((void __user *)(base + done), buf, ret)) {
++				kfree(buf);
++				ret = -EFAULT;
++				goto error;
++			}
++			done += ret;
++		}
++	}
++	kfree(buf);
++	/* clear the last little bit */
++	if (done < len)
++		wasm_user_clear(base + done, len - done);
++	return 0;
++
++error:
++	region->vm_start = vma->vm_start = 0;
++	region->vm_end   = vma->vm_end = 0;
++	region->vm_top   = 0;
++	return ret;
++}
++
+ static int do_mmap_private(struct vm_area_struct *vma,
+ 			   struct vm_region *region,
+ 			   unsigned long len,
+@@ -939,6 +1049,9 @@ static int do_mmap_private(struct vm_area_struct *vma,
+ 	void *base;
+ 	int ret, order;
+ 
++	if (region->vm_isolated)
++		return do_mmap_private_isolated(vma, region, len);
++
+ 	/*
+ 	 * Invoke the file's mapping function so that it can keep track of
+ 	 * shared mappings on devices or memory. VM_MAYOVERLAY will be set if
+@@ -1042,17 +1155,34 @@ unsigned long do_mmap(struct file *file,
+ 	struct vm_region *region;
+ 	struct rb_node *rb;
+ 	unsigned long capabilities, result;
++	bool isolated;
+ 	int ret;
+ 	VMA_ITERATOR(vmi, current->mm, 0);
+ 
+ 	*populate = 0;
+ 
++	/*
++	 * Wasm: an isolated process (asm/mmu.h) can't share pages with the
++	 * kernel or other processes: its memory is its own. A read-only file
++	 * mapping, or a shared anonymous one (without fork only threads, which
++	 * share the memory anyway, could see it), is the same as a private
++	 * copy; a writable shared file mapping is not (yet).
++	 */
++	isolated = current->mm && current->mm->context.isolated;
++	if (isolated && (flags & MAP_TYPE) != MAP_PRIVATE) {
++		if (file && (prot & PROT_WRITE))
++			return -ENODEV;
++		flags = (flags & ~MAP_TYPE) | MAP_PRIVATE;
++	}
++
+ 	/* decide whether we should attempt the mapping, and if so what sort of
+ 	 * mapping */
+ 	ret = validate_mmap_request(file, addr, len, prot, flags, pgoff,
+ 				    &capabilities);
+ 	if (ret < 0)
+ 		return ret;
++	if (isolated)
++		capabilities &= ~NOMMU_MAP_DIRECT;
+ 
+ 	/* we ignore the address hint */
+ 	addr = 0;
+@@ -1075,6 +1205,7 @@ unsigned long do_mmap(struct file *file,
+ 	region->vm_usage = 1;
+ 	region->vm_flags = vm_flags;
+ 	region->vm_pgoff = pgoff;
++	region->vm_isolated = isolated;
+ 
+ 	vm_flags_init(vma, vm_flags);
+ 	vma->vm_pgoff = pgoff;
+@@ -1212,9 +1343,14 @@ unsigned long do_mmap(struct file *file,
+ 	/* clear anonymous mappings that don't ask for uninitialized data */
+ 	if (!vma->vm_file &&
+ 	    (!IS_ENABLED(CONFIG_MMAP_ALLOW_UNINITIALIZED) ||
+-	     !(flags & MAP_UNINITIALIZED)))
+-		memset((void *)region->vm_start, 0,
+-		       region->vm_end - region->vm_start);
++	     !(flags & MAP_UNINITIALIZED))) {
++		if (isolated)
++			wasm_user_clear(region->vm_start,
++					region->vm_end - region->vm_start);
++		else
++			memset((void *)region->vm_start, 0,
++			       region->vm_end - region->vm_start);
++	}
+ 
+ 	/* okay... we have a mapping; now we have to register it */
+ 	result = vma->vm_start;
+@@ -1443,7 +1579,8 @@ static int vmi_shrink_vma(struct vma_iterator *vmi,
+ 	add_nommu_region(region);
+ 	up_write(&nommu_region_sem);
+ 
+-	free_page_series(from, to);
++	if (!region->vm_isolated)
++		free_page_series(from, to);
+ 	return 0;
+ }
+ 
+@@ -1592,7 +1729,14 @@ static unsigned long nommu_mremap_move(struct vm_area_struct *vma,
+ 	if (IS_ERR_VALUE(new_addr))
+ 		return new_addr;
+ 
+-	memcpy((void *)new_addr, (void *)addr, old_len);
++	if (vma->vm_region->vm_isolated) {
++		if (wasm_user_move(new_addr, addr, old_len)) {
++			do_munmap(current->mm, new_addr, new_len, NULL);
++			return (unsigned long) -EFAULT;
++		}
++	} else {
++		memcpy((void *)new_addr, (void *)addr, old_len);
++	}
+ 	do_munmap(current->mm, addr, old_len, NULL);
+ 	return new_addr;
+ }
+@@ -1716,7 +1860,15 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
+ 			len = vma->vm_end - addr;
+ 
+ 		/* only read or write mappings where it is permitted */
+-		if (write && vma->vm_flags & VM_MAYWRITE)
++		if (vma->vm_region->vm_isolated) {
++			/* in that process's own memory (asm/mmu.h) */
++			if (write ? (vma->vm_flags & VM_MAYWRITE) :
++				    (vma->vm_flags & VM_MAYREAD))
++				len = wasm_user_access_remote(mm, addr, buf,
++							      len, write);
++			else
++				len = 0;
++		} else if (write && vma->vm_flags & VM_MAYWRITE)
+ 			copy_to_user_page(vma, NULL, addr,
+ 					 (void *) addr, buf, len);
+ 		else if (!write && vma->vm_flags & VM_MAYREAD)
+-- 
+2.43.0
+
