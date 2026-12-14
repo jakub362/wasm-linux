@@ -500,6 +500,21 @@ qt-demo --Wayland--> KWin 6.8 (OpenGL ES compositing: Mesa softpipe, libinput) -
 6. KDE apps: Konsole, Dolphin (next: System Settings, more apps, LibreOffice)
 7. Shared libraries/dlopen (starting programs from Qt/KDE without fork: done)
 
+Stop point set by the project owner (2026-12-14): KDE with Discover working, Firefox, LibreOffice, most apps,
+Steam (at least its game menu) and Minecraft. Order, with what each needs:
+
+8. MMU phase 4: a real `fork()` without exec (Asyncify for programs that need it, `/proc/PID/mem`,
+   `process_vm_readv`). Needed by Firefox's helper processes, Steam and many shell tools.
+9. Shared libraries: `dlopen` and a dynamic linker for Wasm (plugins, Java's native libraries, Firefox).
+10. KDE: System Settings, notifications, session services (kglobalaccel, kded), Discover with a backend for
+    `pkg`, more KDE apps.
+11. LibreOffice (huge C++ build; UNO components load libraries: needs 9).
+12. Firefox (Rust and C++, hours of CI; no JIT on Wasm, so SpiderMonkey runs as an interpreter; needs 8, 9).
+13. Java and Minecraft (a JVM without JIT, LWJGL's native libraries, OpenGL through Mesa's software renderer:
+    expect it to be slow; needs 9).
+14. Steam: x86 only, so through the Blink emulator (no JIT: slow); its client is Chromium-based. Realistic
+    goal: the client's window and menu, games are out of reach.
+
 ## CI (GitHub Actions)
 
 `.github/workflows/build.yml` builds everything from scratch on a GitHub runner (toolchain, kernel, packages,
