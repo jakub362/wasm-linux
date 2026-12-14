@@ -1,5 +1,5 @@
 name=blink
-version=1.1.0-git
+version=1.1.1-git
 mode=native
 desc="x86-64 Linux emulator (Blink): runs x86-64 apps, mode 2"
 depends=""
