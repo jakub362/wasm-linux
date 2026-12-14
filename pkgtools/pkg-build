@@ -74,10 +74,12 @@ build_rt() {
 	$cc $flags -c "$src/c_longjmp.S" -o "$rt/c_longjmp.o" 2>/dev/null
 	$cc $flags -c "$src/main_void.c" -o "$rt/main_void.o" 2>/dev/null
 	$cc $flags -c "$src/start_init.c" -o "$rt/start_init.o" 2>/dev/null
+	$cc $flags -c "$src/wlmod.c" -o "$rt/wlmod.o" || return 1
+	$cc $flags -c "$src/dlfcn.c" -o "$rt/dlfcn.o" || return 1
 	$cc $flags -c "$src/cpp_exception.S" -o "$rt/cpp_exception.o" 2>/dev/null
 	rm -f "$rt/libwlrt.a"
 	"$REAL_LLVM/llvm-ar" rcs "$rt/libwlrt.a" "$rt/sjlj.o" "$rt/c_longjmp.o" "$rt/main_void.o" "$rt/start_init.o" \
-		"$rt/cpp_exception.o"
+		"$rt/cpp_exception.o" "$rt/wlmod.o" "$rt/dlfcn.o"
 	log "runtime library: $rt/libwlrt.a"
 }
 

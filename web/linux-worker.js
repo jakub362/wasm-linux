@@ -50,7 +50,6 @@
   /// The user executabe instance, or null. Try using the instance variable in the promise over this one if possible.
   let user_executable_instance = null;
   let user_executable_imports = null;
-  let module_handles = [];  // Modules loaded with __wl_module_load (per program image; exec starts over).
 
   /// Flag that a clone callback should be called instead of _start().
   let should_call_clone_callback = false;
@@ -101,11 +100,10 @@
     });
   };
 
-  /// Wasm Linux: the function table a program needs. Its dylink.0 section says how many entries its table
-  /// segment has (WASM_DYLINK_MEM_INFO: memory size, memory alignment, table size, table alignment). It used to
-  /// be a fixed 4096, and a Qt program needs more than 20,000.
-  const program_table_size = (module, table_base) => {
-    let entries = 0;
+  /// The dylink.0 section of a module (WASM_DYLINK_MEM_INFO: memory size, memory alignment, table size, table
+  /// alignment, both alignments as powers of two).
+  const dylink_info = (module) => {
+    const info = { mem: 0, memalign: 0, table: 0, tablealign: 0 };
     const sections = WebAssembly.Module.customSections(module, "dylink.0");
     if (sections.length) {
       const b = new Uint8Array(sections[0]);
@@ -117,11 +115,17 @@
       };
       while (p < b.length) {
         const type = b[p++], end = uleb() + p;
-        if (type === 1) { uleb(); uleb(); entries = uleb(); break; }
+        if (type === 1) { info.mem = uleb(); info.memalign = uleb(); info.table = uleb(); info.tablealign = uleb(); break; }
         p = end;
       }
     }
-    return Math.max(4096, table_base + entries + 16);
+    return info;
+  };
+
+  /// Wasm Linux: the function table a program needs. It used to be a fixed 4096, and a Qt program needs more than
+  /// 20,000.
+  const program_table_size = (module, table_base) => {
+    return Math.max(4096, table_base + dylink_info(module).table + 16);
   };
 
   /// Get a JS string object from a (nul-terminated) C-string in a Uint8Array.
@@ -146,6 +150,208 @@
     // Wait for some other task or CPU to wake us up.
     lock_wait("serialize");
     return switch_to_last_task[0];  // last_task was written by the caller just prior to waking.
+  };
+
+  /// Modules loaded while a program runs (dlopen, JIT; docs/JIT.md). The C side (rt/wlmod.c) keeps a log of what is
+  /// loaded in the process's shared memory; every thread (Worker) has its own function table, so each one replays the
+  /// log (at start, and when the program calls __wl_module_sync) and ends up with the same table indices.
+  ///   log: u32 lock, count, table_next, 0; then entries of 6 u32 (kind, id, a, b, c, d) at offset 16:
+  ///     1 load: bytes, len, memory_base, table_base      2 bind: name, table index (a function of module id)
+  ///     3 gotfunc: name, table index (a function of the program or a module that others take the address of)
+  let module_mods = new Map();      // id -> { instance, memory_base }
+  let module_gotfunc = new Map();   // name -> table index
+  let module_replayed = 0;
+  let module_table0 = 0;            // The initial table length (before anything was loaded).
+  const MODLOG_ENTRIES = 16;
+
+  const module_api = {
+    reset: () => { module_mods = new Map(); module_gotfunc = new Map(); module_replayed = 0; module_table0 = 0; },
+
+    table: () => user_executable_imports.env.__indirect_function_table,
+
+    /// A symbol of the program or of a loaded module: { fn } or { addr } (data addresses are relative to the
+    /// module's __memory_base in its exports).
+    find: (name) => {
+      const sources = [];
+      if (user_executable_instance) sources.push([user_executable_instance.exports, Number(user_executable_params.data_start)]);
+      for (const m of module_mods.values()) sources.push([m.instance.exports, m.memory_base]);
+      for (const [exports, base] of sources) {
+        const v = exports[name];
+        if (v === undefined) continue;
+        if (typeof v === "function") return { fn: v };
+        if (v instanceof WebAssembly.Global) return { addr: Number(v.value) + base };
+      }
+      return null;
+    },
+
+    set_slot: (index, fn) => {
+      const table = module_api.table();
+      if (index >= table.length) table.grow(index + 1 - table.length);
+      table.set(index, fn);
+    },
+
+    /// Check a module and say what the loader needs: out = { memory size, memory align (log2), table size,
+    /// table align (log2), initial table length }, then the names of the functions it takes the address of
+    /// (GOT.func), nul-separated, ending with an empty name. Fails with -ENOENT if a symbol is missing.
+    info: (bytes, len, out) => {
+      try {
+        const module = new WebAssembly.Module(user_u8().slice(bytes, bytes + len));
+        const d = dylink_info(module);
+        if (!module_table0) module_table0 = module_api.table().length;
+        const names = [];
+        for (const i of WebAssembly.Module.imports(module)) {
+          if (i.module == "env" && /^(memory|__indirect_function_table|__stack_pointer|__memory_base|__table_base|__table_base32|__wasm_.*|__wl_.*)$/.test(i.name)) continue;
+          if (i.module == "env") {
+            const f = module_api.find(i.name);
+            if (!f || !f.fn) { log("module: undefined function " + i.name); return -2; }
+          } else if (i.module == "GOT.mem") {
+            const f = module_api.find(i.name);
+            if (!f || f.addr === undefined) { log("module: undefined variable " + i.name); return -2; }
+          } else if (i.module == "GOT.func") {
+            const f = module_api.find(i.name);
+            if (!f || !f.fn) { log("module: undefined function " + i.name); return -2; }
+            names.push(i.name);
+          } else {
+            return -38;
+          }
+        }
+        const encoded = text_encoder.encode(names.join("\0") + "\0\0");
+        if (encoded.length > 8192) return -12;
+        const u32 = new Uint32Array(user_mem().buffer);
+        u32[out >> 2] = d.mem; u32[(out >> 2) + 1] = d.memalign; u32[(out >> 2) + 2] = d.table;
+        u32[(out >> 2) + 3] = d.tablealign; u32[(out >> 2) + 4] = module_table0;
+        new Uint8Array(user_mem().buffer).set(encoded, out + 20);
+        return 0;
+      } catch (e) {
+        log("module: " + e);
+        return -22;
+      }
+    },
+
+    load: (bytes, len, memory_base, table_base, id, replay) => {
+      try {
+        const module = new WebAssembly.Module(user_u8().slice(bytes, bytes + len));
+        const d = dylink_info(module);
+        const env = Object.assign({}, user_executable_imports.env, {
+          __memory_base: new WebAssembly.Global({ value: 'i' + arch_bits, mutable: false }, Ulong(memory_base)),
+          __table_base: new WebAssembly.Global({ value: 'i' + arch_bits, mutable: false }, Ulong(table_base)),
+          __table_base32: new WebAssembly.Global({ value: 'i32', mutable: false }, table_base),
+        });
+        const got_mem = {}, got_func = {};
+        for (const i of WebAssembly.Module.imports(module)) {
+          if (i.module == "env" && env[i.name] === undefined) {
+            const f = module_api.find(i.name);
+            if (!f || !f.fn) throw new Error("undefined function " + i.name);
+            env[i.name] = f.fn;
+          } else if (i.module == "GOT.mem") {
+            const f = module_api.find(i.name);
+            if (!f || f.addr === undefined) throw new Error("undefined variable " + i.name);
+            got_mem[i.name] = new WebAssembly.Global({ value: 'i32', mutable: true }, f.addr);
+          } else if (i.module == "GOT.func") {
+            const slot = module_gotfunc.get(i.name);
+            if (slot === undefined) throw new Error("no table slot for " + i.name);
+            got_func[i.name] = new WebAssembly.Global({ value: 'i32', mutable: true }, slot);
+          }
+        }
+        const table = module_api.table();
+        if (table_base + d.table > table.length) table.grow(table_base + d.table - table.length);
+        const instance = new WebAssembly.Instance(module, { env, "GOT.mem": got_mem, "GOT.func": got_func });
+        module_mods.set(id, { instance, memory_base, table_base, table_size: d.table });
+        if (!replay) {
+          if (instance.exports.__wasm_apply_data_relocs) instance.exports.__wasm_apply_data_relocs();
+          if (instance.exports.__wasm_call_ctors) instance.exports.__wasm_call_ctors();
+        }
+        return 0;
+      } catch (e) {
+        log("__wl_module_load: " + e);
+        return -22;
+      }
+    },
+
+    /// Where a function already is in the table (the module's own element segment holds the functions whose
+    /// address its code takes), so that a pointer the module stored in its data equals what dlsym returns. 0: not there.
+    existing_slot: (fn, from, count) => {
+      const table = module_api.table();
+      for (let i = from; i < from + count && i < table.length; i++) if (table.get(i) === fn) return i;
+      return 0;
+    },
+
+    lookup: (id, name, out) => {
+      const view = new Uint32Array(user_mem().buffer);
+      if (id === 0xffffffff) {  // The program and every module.
+        const key = get_cstring(user_mem(), name);
+        const f = module_api.find(key);
+        if (!f) return -1;
+        if (f.fn) {
+          let slot = module_api.existing_slot(f.fn, Number(user_executable_params.table_start), module_table0 || 1 << 16);
+          for (const m of module_mods.values()) if (!slot) slot = module_api.existing_slot(f.fn, m.table_base, m.table_size);
+          view[out >> 2] = slot;
+          return 0;
+        }
+        view[out >> 2] = f.addr;
+        return 1;
+      }
+      const m = module_mods.get(id);
+      if (!m) return -1;
+      const v = m.instance.exports[get_cstring(user_mem(), name)];
+      if (typeof v === "function") {
+        view[out >> 2] = module_api.existing_slot(v, m.table_base, m.table_size);
+        return 0;
+      }
+      if (v instanceof WebAssembly.Global) {
+        view[out >> 2] = Number(v.value) + m.memory_base;
+        return 1;
+      }
+      return -1;
+    },
+
+    bind: (id, name, index) => {
+      const m = module_mods.get(id);
+      const v = m && m.instance.exports[get_cstring(user_mem(), name)];
+      if (typeof v !== "function") return -2;
+      module_api.set_slot(index, v);
+      return 0;
+    },
+
+    /// Apply the log entries this thread hasn't seen yet. Returns 0 or the first error.
+    sync: (log_addr) => {
+      if (!log_addr) return 0;
+      const u32 = new Uint32Array(user_mem().buffer);
+      const count = Atomics.load(u32, (log_addr >> 2) + 1);
+      let result = 0;
+      for (; module_replayed < count; module_replayed++) {
+        const e = (log_addr >> 2) + MODLOG_ENTRIES + module_replayed * 6;
+        const kind = u32[e], id = u32[e + 1], a = u32[e + 2], b = u32[e + 3], c = u32[e + 4], d = u32[e + 5];
+        let r = 0;
+        if (kind == 1) {
+          r = module_api.load(a, b, c, d, id, true);
+          // The thread that logged the load runs the module's initialization (relocations, constructors) once:
+          // C asks for it with a second call, __wl_module_init (see rt/wlmod.c).
+        } else if (kind == 2) {
+          r = module_api.bind(id, a, b);
+        } else if (kind == 3) {
+          const f = module_api.find(get_cstring(user_mem(), a));
+          if (f && f.fn) module_api.set_slot(b, f.fn); else r = -2;
+          module_gotfunc.set(get_cstring(user_mem(), a), b);
+        }
+        if (r && !result) result = r;
+      }
+      return result;
+    },
+
+    /// Run a freshly loaded module's relocations and constructors (once, in the thread that loaded it).
+    init: (id) => {
+      const m = module_mods.get(id);
+      if (!m) return -22;
+      try {
+        if (m.instance.exports.__wasm_apply_data_relocs) m.instance.exports.__wasm_apply_data_relocs();
+        if (m.instance.exports.__wasm_call_ctors) m.instance.exports.__wasm_call_ctors();
+        return 0;
+      } catch (e) {
+        log("__wl_module_init: " + e);
+        return -22;
+      }
+    },
   };
 
   /// Callbacks from within Linux/Wasm out to our host code (cpu is not neccessarily ours).
@@ -358,7 +564,7 @@
       // kernel exits back to userland, which will termintate the user executable with a Trap.
       user_executable_instance = null;
       user_executable_imports = null;
-      module_handles = [];
+      module_api.reset();
     },
 
     /// Handle user mode return (e.g. from syscall) that should not proceed normally. (Not called on normal returns.)
@@ -670,66 +876,12 @@
               throw WebAssembly.RuntimeError('abort');
             },
 
-            // Wasm Linux addition: load a Wasm module while the program runs (the base of a JIT and of dlopen).
-            // The module shares the program's memory and function table. See docs/JIT.md.
-            //   handle = __wl_module_load(bytes, len, memory_base, table_base)   (handle < 0: -errno)
-            //   value  = __wl_module_sym(handle, "name")   (function: its table index; global: its value; -1: none)
-            //   __wl_module_close(handle)
-            // memory_base/table_base are where the module's data and table segments go (the caller reserved
-            // them); table_base -1 means "append to the table" (what a JIT wants). Each thread (Worker) has its
-            // own table, so a thread that wants to call code loaded by another repeats the load of the same
-            // bytes with the same table_base (the bytes are in the shared memory).
-            __wl_module_load: (bytes, len, memory_base, table_base) => {
-              try {
-                const start = Number(bytes);
-                const module = new WebAssembly.Module(user_u8().slice(start, start + Number(len)));
-                const table = user_executable_imports.env.__indirect_function_table;
-                let base = Number(table_base);
-                if (base < 0) base = table.length;
-                const env = Object.assign({}, user_executable_imports.env, {
-                  __memory_base: new WebAssembly.Global({ value: 'i' + arch_bits, mutable: false }, Ulong(memory_base)),
-                  __table_base: new WebAssembly.Global({ value: 'i' + arch_bits, mutable: false }, Ulong(base)),
-                  __table_base32: new WebAssembly.Global({ value: 'i32', mutable: false }, base),
-                });
-                for (const i of WebAssembly.Module.imports(module)) {
-                  if (i.module != "env" && i.module != "GOT.mem" && i.module != "GOT.func") return -38; // ENOSYS
-                  if (i.module != "env") return -38; // PIC modules (GOT imports): not supported yet
-                }
-                // Room for the module's own table entries (its element segments), if it declares a table size.
-                const need = program_table_size(module, base) - 16;
-                if (need > table.length) table.grow(need - table.length);
-                const instance = new WebAssembly.Instance(module, { env });
-                if (instance.exports.__wasm_apply_data_relocs) instance.exports.__wasm_apply_data_relocs();
-                const handle = module_handles.length;
-                module_handles.push({ instance, table_base: base, funcs: new Map() });
-                return handle;
-              } catch (e) {
-                log("__wl_module_load: " + e);
-                return -22; // EINVAL
-              }
-            },
-            __wl_module_sym: (handle, name) => {
-              const m = module_handles[handle];
-              if (!m) return -1;
-              const key = get_cstring(user_mem(), Number(name));
-              const v = m.instance.exports[key];
-              if (v === undefined) return -1;
-              if (v instanceof WebAssembly.Global) return Number(v.value);
-              if (typeof v !== "function") return -1;
-              let index = m.funcs.get(key);
-              if (index === undefined) {
-                const table = user_executable_imports.env.__indirect_function_table;
-                index = table.length;
-                table.grow(1);
-                table.set(index, v);
-                m.funcs.set(key, index);
-              }
-              return index;
-            },
-            __wl_module_close: (handle) => {
-              module_handles[handle] = null; // (table entries stay: running code may still hold pointers)
-              return 0;
-            },
+            __wl_module_info: (bytes, len, out) => module_api.info(Number(bytes), Number(len), Number(out)),
+            __wl_module_load: (bytes, len, memory_base, table_base, id) => module_api.load(Number(bytes), Number(len), Number(memory_base), Number(table_base), Number(id)),
+            __wl_module_lookup: (id, name, out) => module_api.lookup(Number(id) >>> 0, Number(name), Number(out)),
+            __wl_module_bind: (id, name, index) => module_api.bind(Number(id), Number(name), Number(index)),
+            __wl_module_sync: (log) => module_api.sync(Number(log)),
+            __wl_module_init: (id) => module_api.init(Number(id)),
 
             // Wasm Linux addition: a synchronous call from a user program to the page (host). Used by the
             // on-device compiler bridge (hostcc). The main thread does the work and wakes us up via `flag`.
@@ -792,6 +944,12 @@
             instance.exports.__wasm_apply_data_relocs();
           }
           if (should_call_clone_callback) {
+            // A new thread has an empty function table: load again what the process has loaded (dlopen, JIT).
+            const modlog = instance.exports.__wl_modlog;
+            if (modlog instanceof WebAssembly.Global) {
+              user_executable_instance = instance;
+              module_api.sync(Number(modlog.value) + Number(user_executable_params.data_start));
+            }
             // Note: __wasm_init_tls cannot be used as it would also re-initilize the _Thread_local variables' data. But
             // on a clone(), it is none of our business to do that. It's up to the libc to do that as part of pthreads.
             // Indeed, for example on a clone with CLONE_VFORK, the right thing to do may be to borrow the parent's TLS.

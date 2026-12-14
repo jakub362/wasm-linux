@@ -76,10 +76,19 @@ if [ "$cxx" = 1 ]; then
 fi
 
 set -- --target=wasm-linux-musl "-march=${LW_ARCH:-wasm32}" --sysroot="$WL_SYSROOT" \
-	-fPIC -D__linux__ \
+	-fPIC -D__linux__ -idirafter "$here/rt" \
 	${WL_KERNEL_HEADERS:+-idirafter "$WL_KERNEL_HEADERS"} \
 	-mexception-handling -mllvm -wasm-enable-sjlj -include "$here/rt/wl_setjmp.h" \
 	"$@"
+
+if [ "$link" = 1 ] && [ "${WL_PLUGIN:-0}" = 1 ]; then
+	# A plugin for dlopen() (docs/JIT.md): a shared module without libc and start code.
+	# Everything it doesn't define is imported and resolved against the running program
+	# when it is loaded, so the program has to export that (WL_DYNAMIC=1, below). -lm is an
+	# empty library; it only makes the wrapper add the Wasm Linux linker flags.
+	set -- "$@" -nostdlib -Wl,-shared -Wl,-Bsymbolic -Wl,--export-dynamic -lm
+	exec "$LW_ROOT/tools/fake-llvm/clang" "$@"
+fi
 
 if [ "$link" = 1 ]; then
 	# -lc also makes the wrapper add the Wasm Linux linker flags
@@ -96,11 +105,15 @@ if [ "$link" = 1 ]; then
 	# Keep only what the program uses (--gc-sections) and export only what the
 	# runtime calls, instead of every function (a Qt program is several times
 	# smaller). WL_LINK_GC=0 goes back to keeping and exporting everything.
-	if [ "${WL_LINK_GC:-1}" = 1 ]; then
+	# WL_DYNAMIC=1: the program can dlopen() plugins, which import its functions and variables, so
+	# it exports every symbol it defines (the program gets bigger; the unused ones stay out).
+	if [ "${WL_DYNAMIC:-0}" = 1 ]; then
+		set -- "$@" -Wl,--export-dynamic
+	elif [ "${WL_LINK_GC:-1}" = 1 ]; then
 		export WASM_LINUX_LINK_GC=1
 		set -- "$@" -Wl,--no-export-dynamic
 		for e in _start __wasm_call_ctors __wasm_apply_data_relocs __set_tls_base \
-			__libc_clone_callback __libc_handle_signal __wl_ctors_in_libc; do
+			__libc_clone_callback __libc_handle_signal __wl_ctors_in_libc __wl_modlog; do
 			set -- "$@" -Wl,--export-if-defined="$e"
 		done
 	fi

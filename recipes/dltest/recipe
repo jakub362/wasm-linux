@@ -1,0 +1,16 @@
+name=dltest
+version=1.0
+mode=native
+desc="Test app: dlopen() of a plugin, dlsym, plugin calling back into the program, from several threads"
+depends=""
+source="local:$recipedir/src"
+
+build() {
+	WL_PLUGIN=1 $CC $CFLAGS -o plugin.so plugin.c || return 1
+	WL_DYNAMIC=1 $CC $CFLAGS -o dltest dltest.c $LDFLAGS -lpthread
+}
+
+package() {
+	install -Dm755 dltest "$pkgdir/usr/bin/dltest" || return 1
+	install -Dm644 plugin.so "$pkgdir/usr/lib/dltest/plugin.so"
+}

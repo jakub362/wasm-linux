@@ -503,8 +503,9 @@ qt-demo --Wayland--> KWin 6.8 (OpenGL ES compositing: Mesa softpipe, libinput) -
 Stop point set by the project owner (2026-12-14): KDE with Discover working, Firefox, LibreOffice, most apps,
 Steam (at least its game menu) and Minecraft. Order, with what each needs:
 
-7b. JIT base (done): `__wl_module_load/sym/close` load generated Wasm modules into a running program
-    (docs/JIT.md, test: `jittest`). Next: use it in Blink (x86 to Wasm translation) and for `dlopen`.
+7b. JIT base, `dlopen` and threads (done): `wl_module_load`/`dlopen` load generated or PIC Wasm modules into a
+    running program, every thread gets the same function table (docs/JIT.md; tests `jittest`, `dltest`).
+    Next: x86 to Wasm translation in Blink.
 8. MMU phase 4: a real `fork()` without exec (Asyncify for programs that need it, `/proc/PID/mem`,
    `process_vm_readv`). Needed by Firefox's helper processes, Steam and many shell tools.
 9. Shared libraries: `dlopen` and a dynamic linker for Wasm (plugins, Java's native libraries, Firefox).

@@ -4,9 +4,7 @@
 #include <string.h>
 #include <time.h>
 
-extern int32_t __wl_module_load(const void *bytes, uint32_t len, uint32_t memory_base, int32_t table_base);
-extern int32_t __wl_module_sym(int32_t handle, const char *name);
-extern int32_t __wl_module_close(int32_t handle);
+#include "wlmod.h"
 
 static uint8_t buf[512];
 static int n;
@@ -53,20 +51,19 @@ static long ns(void)
 int main(void)
 {
 	int len = build_module();
-	int h = __wl_module_load(buf, len, 0, -1);
-	if (h < 0) { printf("FAIL load: %d\n", h); return 1; }
-	int fi = __wl_module_sym(h, "add"), si = __wl_module_sym(h, "sum");
-	if (fi < 0 || si < 0) { printf("FAIL sym: %d %d\n", fi, si); return 1; }
-	int (*add)(int, int) = (int (*)(int, int))(uintptr_t)fi;
-	int (*sum)(int) = (int (*)(int))(uintptr_t)si;
+	int h, r0 = wl_module_load(buf, len, WL_MODULE_LOCAL, &h);
+	if (r0) { printf("FAIL load: %d\n", r0); return 1; }
+	int (*add)(int, int) = wl_module_sym(h, "add");
+	int (*sum)(int) = wl_module_sym(h, "sum");
+	if (!add || !sum) { printf("FAIL sym\n"); return 1; }
 	printf("add(40,2) = %d\n", add(40, 2));
 	long t0 = ns();
 	int r = sum(100000000);
 	long t1 = ns();
 	printf("sum(1e8) = %d in %ld ms\n", r, (t1 - t0) / 1000000);
 	int ok = add(40, 2) == 42 && r == (int)(100000000LL * 99999999LL / 2);
-	if (__wl_module_load("bad", 3, 0, -1) >= 0) ok = 0;   /* garbage must fail, not crash */
-	__wl_module_close(h);
+	int bad;
+	if (wl_module_load("bad", 3, WL_MODULE_LOCAL, &bad) == 0) ok = 0;   /* garbage must fail, not crash */
 	printf(ok ? "PASS\n" : "FAIL\n");
 	return !ok;
 }
