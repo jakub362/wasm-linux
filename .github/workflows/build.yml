@@ -62,6 +62,27 @@ jobs:
           path: /home/runner/lw/install/llvm
           key: llvm-v1-${{ hashFiles('patches/llvm/**') }}
 
+      # The patched LLVM (joelseverin/llvm + patches/llvm) as a download, once per
+      # patch set, so the kernel can be built on a developer machine without
+      # spending hours compiling LLVM: release "toolchain", asset llvm-<hash>.tar.zst
+      # (bin/ and lib/clang/ of /home/runner/lw/install/llvm).
+      - name: Publish the LLVM toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LLVM_KEY: ${{ hashFiles('patches/llvm/**') }}
+        run: |
+          asset="llvm-${LLVM_KEY:0:16}.tar.zst"
+          gh release view toolchain > /dev/null 2>&1 ||
+            gh release create toolchain --prerelease --title "LLVM toolchain for building the kernel" \
+              --notes "The patched LLVM CI builds the kernel with. tar -C ~/lw/install --zstd -xf <asset>"
+          if gh release view toolchain --json assets -q '.assets[].name' | grep -qxF "$asset"; then
+            echo "$asset already published"
+          else
+            tar -C /home/runner/lw/install -cf - llvm/bin llvm/lib/clang | zstd -T0 -15 -o "$asset"
+            ls -la "$asset"
+            gh release upload toolchain "$asset" --clobber
+          fi
+
       - name: Build kernel, musl, BusyBox, system image
         run: ./build.sh os
 
