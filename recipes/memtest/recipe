@@ -1,0 +1,14 @@
+name=memtest
+version=1.0
+mode=native
+desc="Test app: /proc/PID/mem and process_vm_readv/writev across isolated processes"
+depends=""
+source="local:$recipedir/src"
+
+build() {
+	WL_FORK=1 $CC $CFLAGS -o memtest memtest.c $LDFLAGS
+}
+
+package() {
+	install -Dm755 memtest "$pkgdir/usr/bin/memtest"
+}

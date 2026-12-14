@@ -4,7 +4,7 @@ Status: phases 1-4 done (2026-12-14): every new program runs in its own memory (
 default 1). `systest` passes everything except the two known gaps (dlopen, memfd sealing); BusyBox, figlet,
 SQLite, Qt's QProcess, tinywl and Qt on Wayland, KWin, Plasma and Konsole work isolated; a shell loop,
 `md5sum` and `cat` of 32 MiB and 20 execs take the same time as without isolation (within the noise of a
-few runs). `fork()` without exec works too (programs built with `WL_FORK=1`). Left: `/proc/PID/mem`, `process_vm_readv`.
+few runs). `fork()` without exec (programs built with `WL_FORK=1`), `/proc/PID/mem` and `process_vm_readv/writev` work too.
 
 ## Goal and constraint
 
@@ -102,6 +102,15 @@ Limits: only the calling thread exists in the child (as in POSIX, but nothing ru
 handlers' locks specially); mappings of `MAP_SHARED` are copied, not shared with the parent; the child uses
 a second Wasm memory (see the limit below).
 
+## /proc/PID/mem and process_vm_readv/writev
+
+Both go through `access_remote_vm()`, which reaches into the target's own Wasm memory (`wasm_user_access_remote`).
+`/proc/PID/mem` is the stock procfs code. `process_vm_readv/writev` (patch 0013, `mm/nommu.c`) use a page-sized
+bounce buffer because the stock `mm/process_vm_access.c` pins pages and needs an MMU; permission is
+`ptrace_may_access` as usual, flags must be 0, a range that leaves the target's mappings gives a short
+transfer or EFAULT. `access_remote_vm()` now also refuses an address below the found VMA's start. Test: `memtest`
+(fork child and exec'd process, read, write, bad ranges, bad pid and flags).
+
 ## Limits found
 
 - Chrome allows about **124 shared Wasm memories per tab** (each reserves ~8 GiB of address space
@@ -118,4 +127,4 @@ a second Wasm memory (see the limit below).
 2. (done) `MAP_SHARED` by merging at system calls; memfd, shm, DRM dumb buffers. Test: `systest`
    (shm-processes, shm-socket, shm-grow, memfd, sysv-shm), tinywl, Qt on Wayland.
 3. (done) KWin, Wayland clients and Plasma isolated; isolation on by default (`wasm_isolate=1`).
-4. (done) `fork()` without exec (Asyncify, `WL_FORK=1`). Left: `/proc/PID/mem`, `process_vm_readv`.
+4. (done) `fork()` without exec (Asyncify, `WL_FORK=1`), `/proc/PID/mem`, `process_vm_readv/writev`.

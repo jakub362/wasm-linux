@@ -507,8 +507,8 @@ Steam (at least its game menu) and Minecraft. Order, with what each needs:
     running program, every thread gets the same function table (docs/JIT.md; tests `jittest`, `dltest`).
     Blink has a path JIT (patches/blink/0004, about 2x on integer code; `x86bench`); next: inline translation of
     common instructions.
-8. (done: `fork()` without exec via Asyncify, build with `WL_FORK=1`, test `forktest`.) Left: `/proc/PID/mem`,
-   `process_vm_readv`; switch Firefox's and Steam's builds to `WL_FORK=1` when they get ported.
+8. (done: `fork()` without exec via Asyncify, build with `WL_FORK=1`, test `forktest`.) Also done: `/proc/PID/mem`,
+   `process_vm_readv/writev` (test `memtest`). Left: switch Firefox's and Steam's builds to `WL_FORK=1` when they get ported.
 9. Shared libraries: `dlopen` and a dynamic linker for Wasm (plugins, Java's native libraries, Firefox).
 10. KDE: System Settings, notifications, session services (kglobalaccel, kded), Discover with a backend for
     `pkg`, more KDE apps.

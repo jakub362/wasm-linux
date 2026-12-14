@@ -1,0 +1,166 @@
+From 29046bc45e4efb9c89f66e538c0ede21abd3a2e1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 20:46:30 +0100
+Subject: [PATCH] wasm: process_vm_readv/writev without an MMU; remote access
+ must start inside a mapping
+
+---
+ mm/nommu.c | 128 ++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 127 insertions(+), 1 deletion(-)
+
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 3295e9a96..864034339 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -18,6 +18,8 @@
+ 
+ #include <linux/export.h>
+ #include <linux/mm.h>
++#include <linux/sched/task.h>
++#include <linux/ptrace.h>
+ #include <linux/sched/mm.h>
+ #include <linux/mman.h>
+ #include <linux/swap.h>
+@@ -1933,7 +1935,7 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
+ 
+ 	/* the access must start within one of the target process's mappings */
+ 	vma = find_vma(mm, addr);
+-	if (vma) {
++	if (vma && addr >= vma->vm_start) {
+ 		/* don't overrun this mapping */
+ 		if (addr + len >= vma->vm_end)
+ 			len = vma->vm_end - addr;
+@@ -2003,6 +2005,130 @@ int access_process_vm(struct task_struct *tsk, unsigned long addr, void *buf, in
+ }
+ EXPORT_SYMBOL_GPL(access_process_vm);
+ 
++/*
++ * process_vm_readv() / process_vm_writev() without an MMU: mm/process_vm_access.c pins pages, which does not
++ * exist here. Go through access_remote_vm() (which reaches into an isolated process's own Wasm memory) with a
++ * bounce buffer instead.
++ */
++static ssize_t wasm_process_vm_rw(pid_t pid, const struct iovec __user *lvec,
++				  unsigned long liovcnt, const struct iovec __user *rvec,
++				  unsigned long riovcnt, unsigned long flags, int vm_write)
++{
++	struct iovec iovstack_l[UIO_FASTIOV];
++	struct iovec iovstack_r[UIO_FASTIOV];
++	struct iovec *iov_l = iovstack_l;
++	struct iovec *iov_r;
++	struct iov_iter iter;
++	struct task_struct *task;
++	struct mm_struct *mm;
++	unsigned long i;
++	ssize_t total = 0;
++	ssize_t rc;
++	void *bounce;
++
++	if (flags != 0)
++		return -EINVAL;
++	if (liovcnt > UIO_MAXIOV || riovcnt > UIO_MAXIOV)
++		return -EINVAL;
++
++	rc = import_iovec(vm_write ? ITER_SOURCE : ITER_DEST, lvec, liovcnt,
++			  ARRAY_SIZE(iovstack_l), &iov_l, &iter);
++	if (rc < 0)
++		return rc;
++	if (!iov_iter_count(&iter)) {
++		rc = 0;
++		goto free_l;
++	}
++
++	iov_r = iovec_from_user(rvec, riovcnt, ARRAY_SIZE(iovstack_r), iovstack_r, false);
++	if (IS_ERR(iov_r)) {
++		rc = PTR_ERR(iov_r);
++		goto free_l;
++	}
++
++	task = find_get_task_by_vpid(pid);
++	if (!task) {
++		rc = -ESRCH;
++		goto free_r;
++	}
++	mm = mm_access(task, PTRACE_MODE_ATTACH_REALCREDS);
++	if (!mm || IS_ERR(mm)) {
++		rc = mm ? PTR_ERR(mm) : -ESRCH;
++		if (rc == -EACCES)
++			rc = -EPERM;
++		put_task_struct(task);
++		goto free_r;
++	}
++	put_task_struct(task);
++
++	bounce = kmalloc(PAGE_SIZE, GFP_KERNEL);
++	if (!bounce) {
++		rc = -ENOMEM;
++		goto put_mm;
++	}
++
++	for (i = 0; i < riovcnt && iov_iter_count(&iter); i++) {
++		unsigned long raddr = (unsigned long)iov_r[i].iov_base;
++		size_t left = iov_r[i].iov_len;
++
++		while (left && iov_iter_count(&iter)) {
++			size_t n = min3(left, (size_t)PAGE_SIZE, iov_iter_count(&iter));
++			int done;
++
++			if (vm_write) {
++				if (copy_from_iter(bounce, n, &iter) != n) {
++					rc = total ? total : -EFAULT;
++					goto out;
++				}
++				done = access_remote_vm(mm, raddr, bounce, n, FOLL_WRITE);
++			} else {
++				done = access_remote_vm(mm, raddr, bounce, n, 0);
++				if (done > 0 && copy_to_iter(bounce, done, &iter) != done) {
++					rc = total ? total : -EFAULT;
++					goto out;
++				}
++			}
++			if (done <= 0) {
++				rc = total ? total : -EFAULT;
++				goto out;
++			}
++			total += done;
++			raddr += done;
++			left -= done;
++			if ((size_t)done < n) {
++				/* the remote range ended inside this chunk: partial transfer */
++				rc = total;
++				goto out;
++			}
++		}
++	}
++	rc = total;
++out:
++	kfree(bounce);
++put_mm:
++	mmput(mm);
++free_r:
++	if (iov_r != iovstack_r)
++		kfree(iov_r);
++free_l:
++	kfree(iov_l);
++	return rc;
++}
++
++SYSCALL_DEFINE6(process_vm_readv, pid_t, pid, const struct iovec __user *, lvec,
++		unsigned long, liovcnt, const struct iovec __user *, rvec,
++		unsigned long, riovcnt, unsigned long, flags)
++{
++	return wasm_process_vm_rw(pid, lvec, liovcnt, rvec, riovcnt, flags, 0);
++}
++
++SYSCALL_DEFINE6(process_vm_writev, pid_t, pid, const struct iovec __user *, lvec,
++		unsigned long, liovcnt, const struct iovec __user *, rvec,
++		unsigned long, riovcnt, unsigned long, flags)
++{
++	return wasm_process_vm_rw(pid, lvec, liovcnt, rvec, riovcnt, flags, 1);
++}
++
+ #ifdef CONFIG_BPF_SYSCALL
+ /*
+  * Copy a string from another process's address space as given in mm.
+-- 
+2.43.0
+
