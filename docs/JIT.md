@@ -69,6 +69,29 @@ commit a page-overlap stash), minus decoding, opcode lookup and the dispatch loo
 (ip and oplen are exact); anything that invalidates Blink's instruction cache (mprotect, munmap, ...) flushes
 the paths. `BLINK_WASMJIT=0` turns it off, `BLINK_WASMJIT_STATS=1` prints what it did at exit.
 
-Measured (`x86bench`: integer loop, sieve, fib): 1450 ms without, 710 ms with, same results (about 2x).
-The next step would be translating the common instructions inline (register moves, ALU with lazy flags,
-compare-and-branch) instead of calling them, and chaining paths without returning to the dispatch loop.
+### Inline translation
+
+Register-only integer instructions are not called but translated to Wasm: `mov` (rr, immediate, `movsxd`),
+`lea` (base, index, scale, displacement, rip-relative), `add/or/and/sub/xor/cmp/test` (rr, rax-immediate,
+group 1 with an immediate), `inc/dec`, `nop`, and the conditional and direct jumps that end a path (`jcc`
+with all 16 conditions, `jmp`). 32- and 64-bit operands only; 8- and 16-bit forms, `adc/sbb`, memory
+operands, shifts, `push/pop/call/ret` still call the interpreter's implementation. The register file and
+flags stay in the Machine, so inline and called instructions mix freely. The flags use the same formulas as
+`blink/alu.c` (including its quirk that `inc` leaves AF clear), so the results are bit-identical. `ip` is
+advanced once per run of inline instructions instead of once per instruction. `BLINK_WASMJIT_INLINE=0` turns
+the inline part off (the path JIT then calls everything).
+
+Test `x86jit`: about 38000 checks of every translated instruction (26 operand values, 32 and 64 bits,
+extended registers, all conditions) against a C model of the flags. The model is validated by running the
+program natively (`gcc -O1 -o x86jit jit.c`), and the same program runs under Blink with the JIT off, with
+the path JIT only and with inline translation: all pass.
+
+Measured (`x86bench`: integer loop, sieve, fib), same results in all three modes:
+
+| interpreter | path JIT, calls only | path JIT with inline |
+|---|---|---|
+| 1573 ms | 797 ms (2.0x) | 415 ms (3.8x) |
+
+Next: memory operands (load/store through Blink's page table with a fast path for the common case),
+`push/pop/call/ret`, shifts and `imul`, keeping registers in Wasm locals across a path, and chaining paths
+(loops) without returning to the dispatch loop.

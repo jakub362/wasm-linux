@@ -64,10 +64,10 @@ index 749c565..be7b864 100644
    m->opcache->codevirt = 0;
 diff --git a/blink/wasmjit.c b/blink/wasmjit.c
 new file mode 100644
-index 0000000..fe0d472
+index 0000000..a8a188e
 --- /dev/null
 +++ b/blink/wasmjit.c
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,557 @@
 +// Path JIT for the Wasm host (Wasm Linux). Blink's own JIT emits x86-64/aarch64 machine code; here a hot run of
 +// guest instructions becomes a Wasm module with one function, loaded with wl_module_load() (docs/JIT.md in
 +// the wasm-linux repository). For each instruction the function does what JitlessDispatch does: advance ip,
@@ -83,6 +83,8 @@ index 0000000..fe0d472
 +#include <string.h>
 +
 +#include "blink/assert.h"
++#include "blink/flags.h"
++#include "blink/modrm.h"
 +#include "blink/machine.h"
 +#include "blink/rde.h"
 +#include "wlmod.h"
@@ -105,6 +107,7 @@ index 0000000..fe0d472
 +  u64 rde;
 +  i64 disp;
 +  u64 uimm0;
++  u64 pc;
 +  u8 oplen;
 +};
 +
@@ -116,7 +119,7 @@ index 0000000..fe0d472
 +  struct Op ops[MAXOPS];
 +} rec;
 +static int g_paths;
-+static int g_enabled = -1;
++static int g_enabled = -1, g_inline = 1;
 +static unsigned long g_runs, g_ops_run, g_failed;
 +
 +static void PrintStats(void) {
@@ -128,6 +131,8 @@ index 0000000..fe0d472
 +  if (g_enabled < 0) {
 +    const char *e = getenv("BLINK_WASMJIT");
 +    g_enabled = !(e && *e == '0');
++    e = getenv("BLINK_WASMJIT_INLINE");
++    g_inline = !(e && *e == '0');
 +    if (getenv("BLINK_WASMJIT_STATS")) atexit(PrintStats);
 +  }
 +  return g_enabled;
@@ -171,26 +176,298 @@ index 0000000..fe0d472
 +  Bytes(x, s, strlen(s));
 +}
 +
-+static u8 g_out[MAXOPS * 90 + 512], g_body[MAXOPS * 90 + 64], g_tmp[MAXOPS * 90 + 64];
++static u8 g_out[MAXOPS * 400 + 512], g_body[MAXOPS * 400 + 64], g_tmp[MAXOPS * 400 + 64];
 +
 +static void MemArg(struct Buf *c, size_t off) {
 +  B(c, 0);  // alignment hint 2^0
 +  Uleb(c, off);
 +}
 +
++
++// ---- Inline translation -------------------------------------------------------------------------------------
++// Register-only integer instructions (mov, lea, add/or/and/sub/xor/cmp/test, inc/dec, movsxd), conditional and
++// direct jumps are translated to Wasm instead of calling their C implementations. The register file and the flags
++// stay in the Machine (offsets are constants), so any op can still be a call. The flags are computed with the same
++// formulas as blink/alu.c, so the results are identical to the interpreter's.
++// Wasm locals: 0 = machine (i32); 1 = x, 2 = y, 3 = z (i64); 4 = i64 scratch; 6 = i32 flags.
++enum { LM = 0, LX = 1, LY = 2, LZ = 3, LT = 4, LF = 6 };
++
++static void LGet(struct Buf *c, int i) { B(c, 0x20), B(c, i); }
++static void LSet(struct Buf *c, int i) { B(c, 0x21), B(c, i); }
++static void I64(struct Buf *c, i64 v) { B(c, 0x42), Sleb(c, v); }
++static void I32(struct Buf *c, i32 v) { B(c, 0x41), Sleb(c, v); }
++static size_t RegOff(int r) { return offsetof(struct Machine, weg) + (size_t)r * 8; }
++
++static void LoadReg(struct Buf *c, int r, int bits) {
++  LGet(c, LM);
++  B(c, 0x29), MemArg(c, RegOff(r));  // i64.load
++  if (bits == 32) I64(c, 0xffffffffu), B(c, 0x83);
++}
++
++// m->ip += pending + extra
++static void FlushIp(struct Buf *c, int *pending, int extra) {
++  int n = *pending + extra;
++  *pending = 0;
++  if (!n) return;
++  LGet(c, LM);
++  LGet(c, LM);
++  B(c, 0x29), MemArg(c, offsetof(struct Machine, ip));
++  I64(c, n);
++  B(c, 0x7c);
++  B(c, 0x37), MemArg(c, offsetof(struct Machine, ip));
++}
++
++// push (a >> sh) & 1 as i64, a being local i
++static void Bit(struct Buf *c, int local, int sh) {
++  LGet(c, local);
++  I64(c, sh);
++  B(c, 0x88);  // i64.shr_u
++  I64(c, 1);
++  B(c, 0x83);  // i64.and
++}
++
++// sign bit of the i64 on the stack, as a bit of the result of the op in the given width
++static void SignOf(struct Buf *c, int local, int bits) { Bit(c, local, bits - 1); }
++
++static void Or(struct Buf *c) { B(c, 0x84); }
++static void ShlI(struct Buf *c, int n) { I64(c, n), B(c, 0x86); }
++static void Xor3(struct Buf *c, int a, int b) {  // a ^ b
++  LGet(c, a), LGet(c, b), B(c, 0x85);
++}
++
++// Store flags (z in LZ, x in LX, y in LY) the way AluFlags() does; kind: 0 add, 1 sub, 2 logic, 3 inc, 4 dec.
++static void SetFlags(struct Buf *c, int kind, int bits) {
++  LGet(c, LM);
++  // old flags without the ones that change
++  LGet(c, LM);
++  B(c, 0x28), MemArg(c, offsetof(struct Machine, flags));
++  B(c, 0xad);  // i64.extend_i32_u
++  I64(c, (u32)~(CF | ZF | SF | OF | AF | 0xFF000000u));
++  B(c, 0x83);
++  // sf
++  SignOf(c, LZ, bits), ShlI(c, FLAGS_SF), Or(c);
++  // zf
++  LGet(c, LZ), B(c, 0x50), B(c, 0xad), ShlI(c, FLAGS_ZF), Or(c);
++  // low byte of the result
++  LGet(c, LZ), I64(c, 0xff), B(c, 0x83), ShlI(c, FLAGS_LP), Or(c);
++  switch (kind) {
++    case 0:  // add: cf = z < y, af = (z & 15) < (y & 15), of = ((z ^ x) & (z ^ y)) >> (bits - 1)
++      LGet(c, LZ), LGet(c, LY), B(c, 0x54), B(c, 0xad), Or(c);
++      LGet(c, LZ), I64(c, 15), B(c, 0x83), LGet(c, LY), I64(c, 15), B(c, 0x83), B(c, 0x54), B(c, 0xad);
++      ShlI(c, FLAGS_AF), Or(c);
++      Xor3(c, LZ, LX), Xor3(c, LZ, LY), B(c, 0x83), LSet(c, LT);
++      SignOf(c, LT, bits), ShlI(c, FLAGS_OF), Or(c);
++      break;
++    case 1:  // sub: cf = x < z, af = (x & 15) < (z & 15), of = ((x ^ y) & (z ^ x)) >> (bits - 1)
++      LGet(c, LX), LGet(c, LZ), B(c, 0x54), B(c, 0xad), Or(c);
++      LGet(c, LX), I64(c, 15), B(c, 0x83), LGet(c, LZ), I64(c, 15), B(c, 0x83), B(c, 0x54), B(c, 0xad);
++      ShlI(c, FLAGS_AF), Or(c);
++      Xor3(c, LX, LY), Xor3(c, LZ, LX), B(c, 0x83), LSet(c, LT);
++      SignOf(c, LT, bits), ShlI(c, FLAGS_OF), Or(c);
++      break;
++    case 3:  // inc (y is 0 in the interpreter, so af = 0): cf kept, of = ((z ^ x) & (z ^ 1)) >> (bits - 1)
++    case 4:  // dec: af = (x & 15) < (z & 15), of = ((z ^ x) & (x ^ 1)) >> (bits - 1)
++      LGet(c, LM), B(c, 0x28), MemArg(c, offsetof(struct Machine, flags)), B(c, 0xad);
++      I64(c, CF), B(c, 0x83), Or(c);
++      if (kind == 4) {
++        LGet(c, LX), I64(c, 15), B(c, 0x83), LGet(c, LZ), I64(c, 15), B(c, 0x83), B(c, 0x54), B(c, 0xad);
++        ShlI(c, FLAGS_AF), Or(c);
++        Xor3(c, LZ, LX), LGet(c, LX), I64(c, 1), B(c, 0x85), B(c, 0x83), LSet(c, LT);
++      } else {
++        LGet(c, LZ), I64(c, 1), B(c, 0x85), LGet(c, LZ), LGet(c, LX), B(c, 0x85), B(c, 0x83), LSet(c, LT);
++      }
++      SignOf(c, LT, bits), ShlI(c, FLAGS_OF), Or(c);
++      break;
++    default:  // logic: cf = of = af = 0
++      break;
++  }
++  B(c, 0xa7);  // i32.wrap_i64
++  B(c, 0x36), MemArg(c, offsetof(struct Machine, flags));  // i32.store
++}
++
++static void Mask(struct Buf *c, int bits) {  // mask the i64 on the stack
++  if (bits == 32) I64(c, 0xffffffffu), B(c, 0x83);
++}
++
++// z = x op y (x in LX, y in LY, both already masked to the width)
++static void Compute(struct Buf *c, int t, int bits) {
++  LGet(c, LX), LGet(c, LY);
++  switch (t) {
++    case 0: B(c, 0x7c); break;  // add
++    case 1: B(c, 0x84); break;  // or
++    case 4: B(c, 0x83); break;  // and
++    case 5:
++    case 7: B(c, 0x7d); break;  // sub, cmp
++    case 6: B(c, 0x85); break;  // xor
++  }
++  Mask(c, bits);
++  LSet(c, LZ);
++}
++
++static void StoreRegFrom(struct Buf *c, int r, int local) {
++  LGet(c, LM);
++  LGet(c, local);
++  B(c, 0x37), MemArg(c, RegOff(r));
++}
++
++// Evaluate a condition code (the low 4 bits of a Jcc opcode) from m->flags; leaves an i32 on the stack.
++static void Cond(struct Buf *c, int cc) {
++  LGet(c, LM), B(c, 0x28), MemArg(c, offsetof(struct Machine, flags)), LSet(c, LF);
++#define FBIT(n) (LGet(c, LF), I32(c, n), B(c, 0x76), I32(c, 1), B(c, 0x71))
++  switch ((cc >> 1) & 7) {
++    case 0: FBIT(FLAGS_OF); break;
++    case 1: FBIT(FLAGS_CF); break;
++    case 2: FBIT(FLAGS_ZF); break;
++    case 3: FBIT(FLAGS_CF), FBIT(FLAGS_ZF), B(c, 0x72); break;
++    case 4: FBIT(FLAGS_SF); break;
++    case 5:  // parity of the low byte of the last result (even number of bits = PF)
++      LGet(c, LF), I32(c, FLAGS_LP), B(c, 0x76), I32(c, 0xff), B(c, 0x71), B(c, 0x69), I32(c, 1), B(c, 0x71), B(c, 0x45);
++      break;
++    case 6: FBIT(FLAGS_SF), FBIT(FLAGS_OF), B(c, 0x73); break;
++    case 7: FBIT(FLAGS_SF), FBIT(FLAGS_OF), B(c, 0x73), FBIT(FLAGS_ZF), B(c, 0x72); break;
++  }
++#undef FBIT
++  if (cc & 1) B(c, 0x45);  // i32.eqz
++}
++
++static bool Inline(struct Buf *c, struct Op *o, int *pending) {
++  u64 rde = o->rde;
++  int opc = Mopcode(rde), ll = RegLog2(rde), bits = ll == 3 ? 64 : 32, t, rm, reg;
++  if (Rep(rde) || Lock(rde) || Mode(rde) != XED_MODE_LONG) return false;
++  rm = RexbRm(rde), reg = RexrReg(rde);
++  if (opc >= 0x70 && opc <= 0x7f) goto jcc;
++  if (opc >= 0x180 && opc <= 0x18f) goto jcc;
++  if (opc == 0x0eb || opc == 0x0e9) {  // jmp rel
++    FlushIp(c, pending, o->oplen);
++    LGet(c, LM), LGet(c, LM), B(c, 0x29), MemArg(c, offsetof(struct Machine, ip)), I64(c, o->disp), B(c, 0x7c);
++    B(c, 0x37), MemArg(c, offsetof(struct Machine, ip));
++    return true;
++  }
++  if (opc == 0x090) {  // nop (not xchg r8, rax and not pause)
++    if (Rexb(rde)) return false;
++    *pending += o->oplen;
++    return true;
++  }
++  if (ll < 2) return false;  // 16- and 8-bit operations stay interpreted
++  if (opc < 0x40) {          // add/or/and/sub/xor/cmp: Ev,Gv  Gv,Ev  rAX,Iz
++    int low = opc & 7;
++    t = (opc >> 3) & 7;
++    if (t == 2 || t == 3 || (low != 1 && low != 3 && low != 5)) return false;
++    if (low != 5 && !IsModrmRegister(rde)) return false;
++    int dst = low == 1 ? rm : low == 3 ? reg : 0;
++    LoadReg(c, dst, bits), LSet(c, LX);
++    if (low == 5) I64(c, o->uimm0), Mask(c, bits);
++    else LoadReg(c, low == 1 ? reg : rm, bits);
++    LSet(c, LY);
++    Compute(c, t, bits);
++    SetFlags(c, t == 0 ? 0 : t == 5 || t == 7 ? 1 : 2, bits);
++    if (t != 7) StoreRegFrom(c, dst, LZ);
++    *pending += o->oplen;
++    return true;
++  }
++  switch (opc) {
++    case 0x081:
++    case 0x083:  // group 1 with an immediate
++      t = ModrmReg(rde);
++      if (t == 2 || t == 3 || !IsModrmRegister(rde)) return false;
++      LoadReg(c, rm, bits), LSet(c, LX);
++      I64(c, o->uimm0), Mask(c, bits), LSet(c, LY);
++      Compute(c, t, bits);
++      SetFlags(c, t == 0 ? 0 : t == 5 || t == 7 ? 1 : 2, bits);
++      if (t != 7) StoreRegFrom(c, rm, LZ);
++      break;
++    case 0x085:  // test Ev,Gv
++      if (!IsModrmRegister(rde)) return false;
++      LoadReg(c, rm, bits), LSet(c, LX), LoadReg(c, reg, bits), LSet(c, LY);
++      Compute(c, 4, bits), SetFlags(c, 2, bits);
++      break;
++    case 0x0a9:  // test rAX,Iz
++      LoadReg(c, 0, bits), LSet(c, LX), I64(c, o->uimm0), Mask(c, bits), LSet(c, LY);
++      Compute(c, 4, bits), SetFlags(c, 2, bits);
++      break;
++    case 0x0f7:  // test Ev,Iz (/0 and /1)
++      if (!IsModrmRegister(rde) || (ModrmReg(rde) & 6)) return false;
++      LoadReg(c, rm, bits), LSet(c, LX), I64(c, o->uimm0), Mask(c, bits), LSet(c, LY);
++      Compute(c, 4, bits), SetFlags(c, 2, bits);
++      break;
++    case 0x089:  // mov Ev,Gv
++      if (!IsModrmRegister(rde)) return false;
++      LoadReg(c, reg, bits), LSet(c, LZ), StoreRegFrom(c, rm, LZ);
++      break;
++    case 0x08b:  // mov Gv,Ev
++      if (!IsModrmRegister(rde)) return false;
++      LoadReg(c, rm, bits), LSet(c, LZ), StoreRegFrom(c, reg, LZ);
++      break;
++    case 0x0c7:  // mov Ev,Iz
++      if (!IsModrmRegister(rde) || ModrmReg(rde)) return false;
++      I64(c, o->uimm0), Mask(c, bits), LSet(c, LZ), StoreRegFrom(c, rm, LZ);
++      break;
++    case 0x0b8: case 0x0b9: case 0x0ba: case 0x0bb: case 0x0bc: case 0x0bd: case 0x0be: case 0x0bf:
++      I64(c, o->uimm0), Mask(c, bits), LSet(c, LZ), StoreRegFrom(c, RexbSrm(rde), LZ);
++      break;
++    case 0x063:  // movsxd Gv,Ed
++      if (!Rexw(rde) || !IsModrmRegister(rde)) return false;
++      LGet(c, LM), B(c, 0x28), MemArg(c, RegOff(rm)), B(c, 0xac), LSet(c, LZ), StoreRegFrom(c, reg, LZ);
++      break;
++    case 0x0ff:  // inc, dec Ev
++      t = ModrmReg(rde);
++      if (t > 1 || !IsModrmRegister(rde)) return false;
++      LoadReg(c, rm, bits), LSet(c, LX);
++      I64(c, 1), LSet(c, LY);
++      LGet(c, LX), I64(c, 1), B(c, t ? 0x7d : 0x7c), Mask(c, bits), LSet(c, LZ);
++      SetFlags(c, t ? 4 : 3, bits);
++      StoreRegFrom(c, rm, LZ);
++      break;
++    case 0x08d: {  // lea Gv,M
++      int base = -1, index = -1, scale = 0;
++      u64 next = o->pc + o->oplen;
++      if (IsModrmRegister(rde) || Asz(rde) || Eamode(rde) != XED_MODE_LONG) return false;
++      if (SibExists(rde)) {
++        if (SibHasBase(rde)) base = RexbBase(rde);
++        if (SibHasIndex(rde)) index = SibIndex(rde) | Rexx(rde) << 3, scale = SibScale(rde);
++      } else if (ModrmRm(rde) == 5 && !ModrmMod(rde)) {
++        base = -2;  // rip-relative
++      } else {
++        base = rm;
++      }
++      if (base == -2) I64(c, next + o->disp);
++      else {
++        I64(c, o->disp);
++        if (base >= 0) LoadReg(c, base, 64), B(c, 0x7c);
++      }
++      if (index >= 0) LoadReg(c, index, 64), ShlI(c, scale), B(c, 0x7c);
++      Mask(c, bits);
++      if (ll < 2) return false;
++      LSet(c, LZ), StoreRegFrom(c, reg, LZ);
++      break;
++    }
++    default:
++      return false;
++  }
++  *pending += o->oplen;
++  return true;
++
++jcc:
++  FlushIp(c, pending, o->oplen);
++  Cond(c, opc & 15);
++  B(c, 0x04), B(c, 0x40);  // if
++  LGet(c, LM), LGet(c, LM), B(c, 0x29), MemArg(c, offsetof(struct Machine, ip)), I64(c, o->disp), B(c, 0x7c);
++  B(c, 0x37), MemArg(c, offsetof(struct Machine, ip));
++  B(c, 0x0b);  // end
++  return true;
++}
++
 +static void *Compile(void) {
 +  int id, i;
 +  struct Buf out = {g_out, 0}, c = {g_body, 0}, s = {g_tmp, 0};
-+  B(&c, 0);  // no locals
++  B(&c, 2);  // locals: 5 x i64 (x, y, z, scratch, spare), 2 x i32
++  B(&c, 4), B(&c, 0x7e);
++  B(&c, 2), B(&c, 0x7f);
++  int pending = 0;
 +  for (i = 0; i < rec.n; i++) {
 +    struct Op *o = &rec.ops[i];
-+    // m->ip += oplen
-+    B(&c, 0x20), B(&c, 0);
-+    B(&c, 0x20), B(&c, 0);
-+    B(&c, 0x29), MemArg(&c, offsetof(struct Machine, ip));  // i64.load
-+    B(&c, 0x42), Sleb(&c, o->oplen);                         // i64.const
-+    B(&c, 0x7c);                                             // i64.add
-+    B(&c, 0x37), MemArg(&c, offsetof(struct Machine, ip));   // i64.store
++    if (g_inline && Inline(&c, o, &pending)) continue;
++    FlushIp(&c, &pending, o->oplen);  // m->ip += pending + oplen
 +    // m->oplen = oplen
 +    B(&c, 0x20), B(&c, 0);
 +    B(&c, 0x41), Sleb(&c, o->oplen);
@@ -217,6 +494,7 @@ index 0000000..fe0d472
 +    B(&c, 0x41), Sleb(&c, 0);
 +    B(&c, 0x3a), MemArg(&c, offsetof(struct Machine, oplen));
 +  }
++  FlushIp(&c, &pending, 0);
 +  B(&c, 0x0b);  // end of the function
 +
 +  Bytes(&out, "\0asm\1\0\0\0", 8);
@@ -334,6 +612,7 @@ index 0000000..fe0d472
 +  rec.ops[rec.n].disp = disp;
 +  rec.ops[rec.n].uimm0 = uimm0;
 +  rec.ops[rec.n].oplen = Oplength(rde);
++  rec.ops[rec.n].pc = pc;
 +  rec.n++;
 +  rec.next = pc + Oplength(rde);
 +  if (cls == kOpBranching) {
