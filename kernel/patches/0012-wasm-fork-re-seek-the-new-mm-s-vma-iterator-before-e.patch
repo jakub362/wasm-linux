@@ -1,0 +1,52 @@
+From 6aad5bd1b380c7ccee34ce9e74a98366e2cec61e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 19:30:53 +0100
+Subject: [PATCH 12/12] wasm: fork(): re-seek the new mm's vma iterator before
+ each store
+
+---
+ arch/wasm/configs/wasm32_nommu_defconfig | 18 ++++++++++++++++++
+ mm/nommu.c                               |  1 +
+ 2 files changed, 19 insertions(+)
+
+diff --git a/arch/wasm/configs/wasm32_nommu_defconfig b/arch/wasm/configs/wasm32_nommu_defconfig
+index 48d01ea5a..0fafde09c 100644
+--- a/arch/wasm/configs/wasm32_nommu_defconfig
++++ b/arch/wasm/configs/wasm32_nommu_defconfig
+@@ -40,3 +40,21 @@ CONFIG_PROC_SYSCTL=y
+ # Wasm Linux additions
+ CONFIG_BINFMT_MISC=y
+ CONFIG_PROC_SYSCTL=y
++CONFIG_DEVTMPFS=y
++CONFIG_DRM=y
++CONFIG_DRM_WASM=y
++CONFIG_DRM_FBDEV_EMULATION=y
++CONFIG_FB_DEVICE=y
++CONFIG_INPUT=y
++CONFIG_INPUT_EVDEV=y
++CONFIG_INPUT_MISC=y
++CONFIG_INPUT_WASM=y
++CONFIG_NET=y
++CONFIG_UNIX=y
++CONFIG_INET=y
++# CONFIG_IPV6 is not set
++CONFIG_MEMFD_CREATE=y
++CONFIG_SYSVIPC=y
++CONFIG_FILE_LOCKING=y
++CONFIG_INOTIFY_USER=y
++CONFIG_BOOT_MEM_PAGES=0x7f00
+diff --git a/mm/nommu.c b/mm/nommu.c
+index b80b6bebb..3295e9a96 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -2251,6 +2251,7 @@ static int wasm_dup_mmap_isolated(struct mm_struct *mm, struct mm_struct *oldmm)
+ 		}
+ 		if (new->vm_file)
+ 			get_file(new->vm_file);
++		vma_iter_set(&new_vmi, new->vm_start);
+ 		vma_iter_config(&new_vmi, new->vm_start, new->vm_end);
+ 		if (vma_iter_prealloc(&new_vmi, new)) {
+ 			if (new->vm_file)
+-- 
+2.43.0
+

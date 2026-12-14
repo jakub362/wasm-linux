@@ -113,7 +113,7 @@ if [ "$link" = 1 ]; then
 		export WASM_LINUX_LINK_GC=1
 		set -- "$@" -Wl,--no-export-dynamic
 		for e in _start __wasm_call_ctors __wasm_apply_data_relocs __set_tls_base \
-			__libc_clone_callback __libc_handle_signal __wl_ctors_in_libc __wl_modlog; do
+			__libc_clone_callback __libc_handle_signal __wl_ctors_in_libc __wl_modlog __wl_fork_ctl; do
 			set -- "$@" -Wl,--export-if-defined="$e"
 		done
 	fi
@@ -132,6 +132,19 @@ for a in "$@"; do
 	prev="$a"
 done
 "$LW_ROOT/tools/fake-llvm/clang" "$@" || exit $?
+# WL_FORK=1: the program calls fork() without exec. Binaryen's Asyncify makes its call stack unwindable (the host
+# unwinds it at __wl_fork, copies the memory for the child and rewinds both; pkgtools/rt/fork.c). Only functions
+# that can reach __wl_fork get the instrumentation. wasm-opt comes from $WASM_OPT, PATH, or npm (pkg-build).
+if [ "${WL_FORK:-0}" = 1 ] && [ -f "$out" ]; then
+	wo="${WASM_OPT:-$(command -v wasm-opt)}"
+	if [ -z "$wo" ] && [ -n "${WL_HOST:-}" ]; then
+		wo="$WL_HOST/binaryen/node_modules/binaryen/bin/wasm-opt"
+		[ -x "$wo" ] || npm install --silent --no-audit --no-fund --prefix "$WL_HOST/binaryen" binaryen >&2 || wo=""
+	fi
+	[ -n "$wo" ] || { echo "wasm-cc: WL_FORK=1 needs wasm-opt (binaryen)" >&2; rm -f "$out"; exit 1; }
+	"$wo" --all-features --disable-compact-imports "$out" -o "$out.asyncify" --asyncify --pass-arg=asyncify-imports@env.__wl_fork || { rm -f "$out" "$out.asyncify"; exit 1; }
+	mv "$out.asyncify" "$out" && chmod 755 "$out"
+fi
 [ "${WL_ALLOW_UNDEFINED:-0}" = 1 ] || [ ! -f "$out" ] && exit 0
 if ! "$here/wasm-imports-check" "$out" "$here/rt/imports.txt"; then
 	rm -f "$out"

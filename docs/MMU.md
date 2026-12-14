@@ -1,10 +1,10 @@
 # Separate address spaces ("MMU") for Wasm Linux
 
-Status: phases 1-3 done (2026-12-14): every new program runs in its own memory (`kernel.wasm_isolate`,
+Status: phases 1-4 done (2026-12-14): every new program runs in its own memory (`kernel.wasm_isolate`,
 default 1). `systest` passes everything except the two known gaps (dlopen, memfd sealing); BusyBox, figlet,
 SQLite, Qt's QProcess, tinywl and Qt on Wayland, KWin, Plasma and Konsole work isolated; a shell loop,
 `md5sum` and `cat` of 32 MiB and 20 execs take the same time as without isolation (within the noise of a
-few runs). Left: phase 4 (`fork()` without exec).
+few runs). `fork()` without exec works too (programs built with `WL_FORK=1`). Left: `/proc/PID/mem`, `process_vm_readv`.
 
 ## Goal and constraint
 
@@ -74,11 +74,33 @@ That matches how Wayland and DRM use shared memory (draw, then send a message; r
 read). Lock-free data structures shared between processes (rare outside audio servers) won't work this
 way. A read-only shared mapping of a file nobody has open for writing is just a private copy.
 
-## fork (phase 4)
+## fork (phase 4, done)
 
-`clone(CLONE_VM | CLONE_VFORK)` + `exec` keeps working as now. A real `fork()` (no exec) needs the
-child's memory (copy the Memory) and its call stack. Wasm can't copy a call stack, so programs that
-fork without exec are built with Binaryen's Asyncify (only those programs pay for it).
+`clone(CLONE_VM | CLONE_VFORK)` + `exec` still works as before. A real `fork()` (no exec) needs the child's
+memory and its call stack. Wasm can't copy a call stack, so programs that call `fork()` are linked with
+`WL_FORK=1` (`pkgtools/wasm-cc`), which runs Binaryen's `wasm-opt --asyncify` over the result; only those
+programs pay for it (set `WASM_OPT` or have `wasm-opt` in PATH; compact imports are disabled, since Chrome
+rejects them). The pieces:
+
+- **libc** (`pkgtools/rt/fork.c`): `fork()` calls the host import `__wl_fork(&__wl_fork_ctl)`, with a 512 KiB
+  Asyncify buffer from `malloc`. In the child it fixes the tid cached in the thread descriptor.
+- **Host** (`web/linux-worker.js`, `fork_driver`): `__wl_fork` starts an Asyncify unwind, the entry function
+  returns, and the host makes the child with `clone(SIGCHLD)`. Before that the control block (state=child) is
+  written, so the child's copy of the memory knows what it is. Then the parent rewinds from its buffer and
+  `fork()` returns the pid.
+- **Kernel** (patches 0011-0012, `mm/nommu.c`): `dup_mmap()` copies every VMA to the same addresses
+  (shadows of wasm-shared mappings are copied, files get a reference) and calls `wasm_user_dup`; the host
+  gives the new mm a Memory that is a byte copy of the parent's (registered with `register_mm`).
+- **Child start**: a fresh instance of the same module starts at the entry function in rewind mode, skipping
+  constructors, and `fork()` returns 0 in it. The call stack's locals, `setjmp` buffers and the heap are
+  all there, because they live in the copied memory or in the Asyncify buffer.
+
+Tested by `forktest` (exit statuses, isolation of memory, a pipe between parent and child, a deep call stack,
+grandchildren, 12 forks in a row, `setjmp`/`longjmp` across fork, fork then exec, a signal to the child).
+
+Limits: only the calling thread exists in the child (as in POSIX, but nothing runs `pthread_atfork`
+handlers' locks specially); mappings of `MAP_SHARED` are copied, not shared with the parent; the child uses
+a second Wasm memory (see the limit below).
 
 ## Limits found
 
@@ -96,4 +118,4 @@ fork without exec are built with Binaryen's Asyncify (only those programs pay fo
 2. (done) `MAP_SHARED` by merging at system calls; memfd, shm, DRM dumb buffers. Test: `systest`
    (shm-processes, shm-socket, shm-grow, memfd, sysv-shm), tinywl, Qt on Wayland.
 3. (done) KWin, Wayland clients and Plasma isolated; isolation on by default (`wasm_isolate=1`).
-4. `fork()` without exec (Asyncify), `/proc/PID/mem`, `process_vm_readv`.
+4. (done) `fork()` without exec (Asyncify, `WL_FORK=1`). Left: `/proc/PID/mem`, `process_vm_readv`.

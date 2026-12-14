@@ -54,6 +54,9 @@
   /// Flag that a clone callback should be called instead of _start().
   let should_call_clone_callback = false;
 
+  /// A fork() in progress: the program asked for it and is unwinding its call stack (see fork_driver).
+  let fork_request = null;
+
   /// A messenger to synchronize with the main thread, as well as communicate how many bytes were read on the console.
   let console_read_messenger = new Int32Array(new SharedArrayBuffer(4));
 
@@ -455,6 +458,21 @@
       user_memory = null;
       user_mm = 0;
       return 0;
+    },
+
+    /// fork(): the new mm gets a memory that is a byte copy of the current task's (docs/MMU.md, phase 4).
+    wasm_user_dup: (old_mm, new_mm) => {
+      try {
+        const src = user_mem();
+        const pages = src.buffer.byteLength / 65536;
+        const own = new WebAssembly.Memory({ initial: pages, maximum: 32768, shared: true });
+        new Uint8Array(own.buffer).set(new Uint8Array(src.buffer));
+        port.postMessage({ method: "register_mm", mm: Number(new_mm), memory: own });
+        return 0;
+      } catch (error) {
+        log("fork: no memory for the child (" + error.message + ")");
+        return -12; // ENOMEM
+      }
     },
 
     /// mm is gone; main can forget its memory (the garbage collector frees it).
@@ -876,6 +894,25 @@
               throw WebAssembly.RuntimeError('abort');
             },
 
+            // fork() without exec (docs/MMU.md): the program is built with Asyncify (WL_FORK=1), which lets the host
+            // unwind its call stack into a buffer in its memory, copy the memory for the child, and rewind both. See
+            // fork_driver() below and pkgtools/rt/fork.c.
+            __wl_fork: (ctl) => {
+              ctl = Number(ctl);
+              const ex = user_executable_instance && user_executable_instance.exports;
+              if (!ex || !ex.asyncify_get_state) return -38; // ENOSYS: not built for fork
+              const w = user_executable_imports && new Int32Array(user_mem().buffer);
+              if (ex.asyncify_get_state() === 2) {
+                ex.asyncify_stop_rewind();
+                return w[(ctl >> 2) + 1];
+              }
+              const buf = w[(ctl >> 2) + 5], size = w[(ctl >> 2) + 6];
+              w[buf >> 2] = buf + 8;
+              w[(buf >> 2) + 1] = buf + size;
+              fork_request = { ctl, buf };
+              ex.asyncify_start_unwind(buf);
+              return 0;
+            },
             __wl_module_info: (bytes, len, out) => module_api.info(Number(bytes), Number(len), Number(out)),
             __wl_module_load: (bytes, len, memory_base, table_base, id) => module_api.load(Number(bytes), Number(len), Number(memory_base), Number(table_base), Number(id)),
             __wl_module_lookup: (id, name, out) => module_api.lookup(Number(id) >>> 0, Number(name), Number(out)),
@@ -963,14 +1000,53 @@
         return woken;
       };
 
+      /// Run the program's entry function. It returns only to let us fork: the call stack has been unwound into the
+      /// Asyncify buffer. We make the child (a copy of the memory, started by the kernel's clone), then rewind this
+      /// process so that fork() returns the child's pid.
+      const fork_driver = (instance, entry) => {
+        const ex = instance.exports;
+        for (;;) {
+          ex[entry]();
+          if (!fork_request) throw new Error("Wasm function " + entry + "() returned (it should never return)!");
+          const req = fork_request;
+          fork_request = null;
+          ex.asyncify_stop_unwind();
+          const sp = user_executable_imports.env.__stack_pointer.value;
+          const tls = vmlinux_instance.exports.get_user_tls_base();
+          let w = new Int32Array(user_mem().buffer);
+          const c = req.ctl >> 2;
+          w[c] = 1;  // the child's copy of the memory says: you are the child, rewind
+          w[c + 1] = 0;
+          w[c + 2] = Number(sp);
+          w[c + 4] = entry === "_start" ? 0 : 1;
+          const pid = Number(vmlinux_instance.exports.wasm_syscall_5(
+            Ulong(sp), Ulong(tls), Ulong(220), Ulong(17), Ulong(0), Ulong(0), Ulong(0), Ulong(0)));
+          w = new Int32Array(user_mem().buffer);
+          w[c] = 0;
+          w[c + 1] = pid;  // a negative errno if the kernel refused
+          ex.asyncify_start_rewind(req.buf);
+        }
+      };
+
       const user_executable_run = (instance) => {
+        // A fork child: its memory says so (fork_driver wrote that before the kernel copied it).
+        const ctl_global = instance.exports.__wl_fork_ctl;
+        if (ctl_global instanceof WebAssembly.Global) {
+          const c = (Number(ctl_global.value) + Number(user_executable_params.data_start)) >> 2;
+          const w = new Int32Array(user_mem().buffer);
+          if (w[c] === 1) {
+            w[c] = 0;
+            should_call_clone_callback = false;
+            instance.exports.asyncify_start_rewind(w[c + 5]);
+            return fork_driver(instance, w[c + 4] ? "__libc_clone_callback" : "_start");
+          }
+        }
         if (should_call_clone_callback) {
           // We have to reset this state, because if the clone callback calls exec, we have to run _start() instead!
           should_call_clone_callback = false;
 
           if (instance.exports.__libc_clone_callback) {
-            instance.exports.__libc_clone_callback();
-            throw new Error("Wasm function __libc_clone_callback() returned (it should never return)!");
+            fork_driver(instance, "__libc_clone_callback");
           } else {
             throw new Error("Wasm function __libc_clone_callback() not defined!");
           }
@@ -988,8 +1064,7 @@
 
             // TLS: somewhat incorrectly contains 0 instead of the TP before exec(). Since we will anyway not care about
             // its value (__wasm_apply_data_relocs() called would have overwritten it in this case) it does not matter.
-            instance.exports._start();
-            throw new Error("Wasm function _start() returned (it should never return)!");
+            fork_driver(instance, "_start");
           } else {
             throw new Error("Wasm function _start() not defined!");
           }

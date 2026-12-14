@@ -1,0 +1,148 @@
+From a050bc085f694e0e52980493e83351b1d6d5e39a Mon Sep 17 00:00:00 2001
+From: jakub362 <jakub362@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 19:27:46 +0100
+Subject: [PATCH 11/12] wasm: fork() for isolated processes (dup_mmap copies
+ the VMAs, the host copies the memory)
+
+An isolated process's addresses are offsets into its own Wasm memory, so a
+child gets the same VMAs at the same addresses and a byte copy of the
+parent's memory (wasm_user_dup). Shared mappings copy their shadow.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01SheoYJKy68HEXtqb7FrvHy
+---
+ arch/wasm/include/asm/wasm.h |   2 +
+ mm/nommu.c                   | 101 ++++++++++++++++++++++++++++++++++-
+ 2 files changed, 102 insertions(+), 1 deletion(-)
+
+diff --git a/arch/wasm/include/asm/wasm.h b/arch/wasm/include/asm/wasm.h
+index 8aaade66e..a6733ca89 100644
+--- a/arch/wasm/include/asm/wasm.h
++++ b/arch/wasm/include/asm/wasm.h
+@@ -42,6 +42,8 @@ extern void wasm_clone_callback(void);
+ 
+ /* exec made mm current: returns nonzero if mm got a memory of its own. */
+ extern int wasm_user_activate(struct mm_struct *mm, int isolated);
++/* fork: give new a memory that is a byte copy of old's (the current task's); returns 0 or -ENOMEM. */
++extern int wasm_user_dup(struct mm_struct *old, struct mm_struct *new);
+ /* mm is gone: the host can drop its memory. */
+ extern void wasm_user_release(struct mm_struct *mm);
+ /* Copy n bytes between kernel memory and user memory; returns bytes left. */
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 863816daf..b80b6bebb 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -2186,10 +2186,109 @@ static int __meminit init_admin_reserve(void)
+ }
+ subsys_initcall(init_admin_reserve);
+ 
++/*
++ * Wasm: fork() of a process with a memory of its own (docs/MMU.md, phase 4).
++ * The child's mm has the same VMAs at the same addresses (they are offsets
++ * into the child's own memory, which the host makes a byte copy of the
++ * parent's: wasm_user_dup()), so nothing needs relocating. Shared mappings
++ * (memfd, shm, DRM) keep their object in kernel memory and get a copy of the
++ * shadow, so they merge the same way.
++ */
++static int wasm_dup_mmap_isolated(struct mm_struct *mm, struct mm_struct *oldmm)
++{
++	struct vm_area_struct *vma, *new;
++	struct vm_region *region;
++	VMA_ITERATOR(old_vmi, oldmm, 0);
++	VMA_ITERATOR(new_vmi, mm, 0);
++	int ret = -ENOMEM;
++
++	mm->context.isolated = 1;
++	mm->total_vm = 0;
++	if (oldmm->context.image) {
++		void *image = alloc_pages_exact(oldmm->context.image_size,
++						GFP_KERNEL | __GFP_NOWARN);
++
++		if (!image)
++			return -ENOMEM;
++		memcpy(image, oldmm->context.image, oldmm->context.image_size);
++		mm->context.image = image;
++		mm->context.image_size = oldmm->context.image_size;
++		/* the program's code is in the image: move the pointers */
++		mm->start_code = (unsigned long)image +
++			(oldmm->start_code - (unsigned long)oldmm->context.image);
++		mm->end_code = (unsigned long)image +
++			(oldmm->end_code - (unsigned long)oldmm->context.image);
++	}
++
++	down_write(&nommu_region_sem);
++	for_each_vma(old_vmi, vma) {
++		region = kmem_cache_zalloc(vm_region_jar, GFP_KERNEL);
++		new = vm_area_dup(vma);
++		if (!region || !new) {
++			if (region)
++				kmem_cache_free(vm_region_jar, region);
++			goto out;
++		}
++		*region = *vma->vm_region;
++		RB_CLEAR_NODE(&region->vm_rb);
++		region->vm_usage = 1;
++		region->vm_wasm_shadow = NULL;
++		new->vm_region = region;
++		new->vm_mm = mm;
++		if (vma->vm_region->vm_wasm_shadow) {
++			unsigned long len = vma->vm_end - vma->vm_start;
++			void *shadow = vmalloc(len);
++
++			if (!shadow) {
++				kmem_cache_free(vm_region_jar, region);
++				vm_area_free(new);
++				goto out;
++			}
++			memcpy(shadow, vma->vm_region->vm_wasm_shadow, len);
++			region->vm_wasm_shadow = shadow;
++			region->vm_wasm_sdelta = (unsigned long)shadow - vma->vm_start;
++			atomic_inc(&mm->context.nshared);
++		}
++		if (new->vm_file)
++			get_file(new->vm_file);
++		vma_iter_config(&new_vmi, new->vm_start, new->vm_end);
++		if (vma_iter_prealloc(&new_vmi, new)) {
++			if (new->vm_file)
++				fput(new->vm_file);
++			if (region->vm_wasm_shadow) {
++				vfree(region->vm_wasm_shadow);
++				atomic_dec(&mm->context.nshared);
++			}
++			kmem_cache_free(vm_region_jar, region);
++			vm_area_free(new);
++			goto out;
++		}
++		if (new->vm_ops && new->vm_ops->open)
++			new->vm_ops->open(new);
++		setup_vma_to_mm(new, mm);
++		mm->map_count++;
++		vma_iter_store_new(&new_vmi, new);
++		mm->total_vm += (new->vm_end - new->vm_start) >> PAGE_SHIFT;
++	}
++	ret = 0;
++out:
++	up_write(&nommu_region_sem);
++	if (!ret)
++		ret = wasm_user_dup(oldmm, mm);   /* the host copies the memory */
++	return ret;
++}
++
+ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
+ {
++	int ret = 0;
++
+ 	mmap_write_lock(oldmm);
+ 	dup_mm_exe_file(mm, oldmm);
++	/* (a process in the kernel's memory can't fork: nothing to copy it from) */
++	if (oldmm->context.isolated)
++		ret = wasm_dup_mmap_isolated(mm, oldmm);
++	else
++		ret = -ENOMEM;
+ 	mmap_write_unlock(oldmm);
+-	return 0;
++	return ret;
+ }
+-- 
+2.43.0
+

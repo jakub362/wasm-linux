@@ -26,7 +26,7 @@ default; `wasm_isolate=0` on the kernel command line (or `echo 0 > /proc/sys/ker
 off. The program's code runs at full speed (no measurable difference); the kernel copies data in and out of
 it, and merges shared memory (memfd, shm, DRM buffers, Wayland's `wl_shm`) at system calls. Terminal programs,
 Qt, Wayland clients, KWin, Plasma and Konsole all run this way (`systest` passes everything but the two known
-gaps). Phase 4, a real `fork()` without exec, is still to come.
+gaps). Phase 4, a real `fork()` without exec, works too for programs built with `WL_FORK=1` (Asyncify; `docs/MMU.md`).
 
 Wayland: libwayland, wlroots and the stack under it (libdrm, pixman, libinput, xkbcommon, libseat...) are
 compiled to Wasm. `pkg install tinywl wl-demo`, open the Screen tab, run `startwl`: the tinywl compositor takes
@@ -507,8 +507,8 @@ Steam (at least its game menu) and Minecraft. Order, with what each needs:
     running program, every thread gets the same function table (docs/JIT.md; tests `jittest`, `dltest`).
     Blink has a path JIT (patches/blink/0004, about 2x on integer code; `x86bench`); next: inline translation of
     common instructions.
-8. MMU phase 4: a real `fork()` without exec (Asyncify for programs that need it, `/proc/PID/mem`,
-   `process_vm_readv`). Needed by Firefox's helper processes, Steam and many shell tools.
+8. (done: `fork()` without exec via Asyncify, build with `WL_FORK=1`, test `forktest`.) Left: `/proc/PID/mem`,
+   `process_vm_readv`; switch Firefox's and Steam's builds to `WL_FORK=1` when they get ported.
 9. Shared libraries: `dlopen` and a dynamic linker for Wasm (plugins, Java's native libraries, Firefox).
 10. KDE: System Settings, notifications, session services (kglobalaccel, kded), Discover with a backend for
     `pkg`, more KDE apps.

@@ -1,0 +1,14 @@
+name=forktest
+version=1.0
+mode=native
+desc="Test app: fork() without exec (the child gets a copy of the memory and the call stack)"
+depends=""
+source="local:$recipedir/src"
+
+build() {
+	WL_FORK=1 $CC $CFLAGS -o forktest forktest.c $LDFLAGS
+}
+
+package() {
+	install -Dm755 forktest "$pkgdir/usr/bin/forktest"
+}
