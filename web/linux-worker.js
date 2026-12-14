@@ -50,6 +50,7 @@
   /// The user executabe instance, or null. Try using the instance variable in the promise over this one if possible.
   let user_executable_instance = null;
   let user_executable_imports = null;
+  let module_handles = [];  // Modules loaded with __wl_module_load (per program image; exec starts over).
 
   /// Flag that a clone callback should be called instead of _start().
   let should_call_clone_callback = false;
@@ -357,6 +358,7 @@
       // kernel exits back to userland, which will termintate the user executable with a Trap.
       user_executable_instance = null;
       user_executable_imports = null;
+      module_handles = [];
     },
 
     /// Handle user mode return (e.g. from syscall) that should not proceed normally. (Not called on normal returns.)
@@ -666,6 +668,67 @@
             __wasm_abort: () => {
               debugger
               throw WebAssembly.RuntimeError('abort');
+            },
+
+            // Wasm Linux addition: load a Wasm module while the program runs (the base of a JIT and of dlopen).
+            // The module shares the program's memory and function table. See docs/JIT.md.
+            //   handle = __wl_module_load(bytes, len, memory_base, table_base)   (handle < 0: -errno)
+            //   value  = __wl_module_sym(handle, "name")   (function: its table index; global: its value; -1: none)
+            //   __wl_module_close(handle)
+            // memory_base/table_base are where the module's data and table segments go (the caller reserved
+            // them); table_base -1 means "append to the table" (what a JIT wants). Each thread (Worker) has its
+            // own table, so a thread that wants to call code loaded by another repeats the load of the same
+            // bytes with the same table_base (the bytes are in the shared memory).
+            __wl_module_load: (bytes, len, memory_base, table_base) => {
+              try {
+                const start = Number(bytes);
+                const module = new WebAssembly.Module(user_u8().slice(start, start + Number(len)));
+                const table = user_executable_imports.env.__indirect_function_table;
+                let base = Number(table_base);
+                if (base < 0) base = table.length;
+                const env = Object.assign({}, user_executable_imports.env, {
+                  __memory_base: new WebAssembly.Global({ value: 'i' + arch_bits, mutable: false }, Ulong(memory_base)),
+                  __table_base: new WebAssembly.Global({ value: 'i' + arch_bits, mutable: false }, Ulong(base)),
+                  __table_base32: new WebAssembly.Global({ value: 'i32', mutable: false }, base),
+                });
+                for (const i of WebAssembly.Module.imports(module)) {
+                  if (i.module != "env" && i.module != "GOT.mem" && i.module != "GOT.func") return -38; // ENOSYS
+                  if (i.module != "env") return -38; // PIC modules (GOT imports): not supported yet
+                }
+                // Room for the module's own table entries (its element segments), if it declares a table size.
+                const need = program_table_size(module, base) - 16;
+                if (need > table.length) table.grow(need - table.length);
+                const instance = new WebAssembly.Instance(module, { env });
+                if (instance.exports.__wasm_apply_data_relocs) instance.exports.__wasm_apply_data_relocs();
+                const handle = module_handles.length;
+                module_handles.push({ instance, table_base: base, funcs: new Map() });
+                return handle;
+              } catch (e) {
+                log("__wl_module_load: " + e);
+                return -22; // EINVAL
+              }
+            },
+            __wl_module_sym: (handle, name) => {
+              const m = module_handles[handle];
+              if (!m) return -1;
+              const key = get_cstring(user_mem(), Number(name));
+              const v = m.instance.exports[key];
+              if (v === undefined) return -1;
+              if (v instanceof WebAssembly.Global) return Number(v.value);
+              if (typeof v !== "function") return -1;
+              let index = m.funcs.get(key);
+              if (index === undefined) {
+                const table = user_executable_imports.env.__indirect_function_table;
+                index = table.length;
+                table.grow(1);
+                table.set(index, v);
+                m.funcs.set(key, index);
+              }
+              return index;
+            },
+            __wl_module_close: (handle) => {
+              module_handles[handle] = null; // (table entries stay: running code may still hold pointers)
+              return 0;
             },
 
             // Wasm Linux addition: a synchronous call from a user program to the page (host). Used by the

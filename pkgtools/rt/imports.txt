@@ -9,3 +9,6 @@ __wasm_syscall_4
 __wasm_syscall_5
 __wasm_syscall_6
 __wl_host_call
+__wl_module_load
+__wl_module_sym
+__wl_module_close

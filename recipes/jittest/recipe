@@ -1,0 +1,14 @@
+name=jittest
+version=1.0
+mode=native
+desc="Test app: builds Wasm code while running and calls it (the base of a JIT, see docs/JIT.md)"
+depends=""
+source="local:$recipedir/src"
+
+build() {
+	$CC $CFLAGS -o jittest jittest.c $LDFLAGS
+}
+
+package() {
+	install -Dm755 jittest "$pkgdir/usr/bin/jittest"
+}
