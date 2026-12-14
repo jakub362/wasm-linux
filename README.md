@@ -20,13 +20,13 @@ Desktop plumbing: threads, Unix sockets with fd passing, shared memory between p
 System V), epoll/eventfd/timerfd/signalfd, inotify, flock and 127.0.0.1 networking all work. `pkg install systest`
 checks them (step 2 of the KDE road).
 
-Separate address spaces ("MMU", work in progress, `docs/MMU.md`): with `echo 1 > /proc/sys/kernel/wasm_isolate`
-(or `wasm_isolate=1` on the kernel command line) every program started from then on runs in a WebAssembly
-memory of its own, so it can't read or overwrite another process's memory, and each process has its own
-address space from 0. The program's code runs at full speed (no measurable difference); the kernel copies
-data in and out of it. Works for terminal programs (`systest`: everything except shared memory between
-processes, which is next; threads, futexes, signals, sockets, exec, Qt's QProcess). Off by default until
-Wayland's shared memory and KWin work isolated too.
+Separate address spaces ("MMU", `docs/MMU.md`): every program runs in a WebAssembly memory of its own, so it
+can't read or overwrite another process's memory, and each process has its own address space from 0. On by
+default; `wasm_isolate=0` on the kernel command line (or `echo 0 > /proc/sys/kernel/wasm_isolate`) turns it
+off. The program's code runs at full speed (no measurable difference); the kernel copies data in and out of
+it, and merges shared memory (memfd, shm, DRM buffers, Wayland's `wl_shm`) at system calls. Terminal programs,
+Qt, Wayland clients, KWin, Plasma and Konsole all run this way (`systest` passes everything but the two known
+gaps). Phase 4, a real `fork()` without exec, is still to come.
 
 Wayland: libwayland, wlroots and the stack under it (libdrm, pixman, libinput, xkbcommon, libseat...) are
 compiled to Wasm. `pkg install tinywl wl-demo`, open the Screen tab, run `startwl`: the tinywl compositor takes
@@ -287,8 +287,16 @@ These go on top of linux-wasm and are worth sending upstream:
     compiles from it), threads and vfork children get their process's memory, `/proc/PID/cmdline` of another
     process is read through the page. The kernel's own nofault reads had to stop using `__get_user()` (it
     read the process's memory: `getcwd` and `readlink` returned garbage). Chrome allows about 124 such
-    memories per tab; past that a program falls back to the kernel's memory. Shared mappings between
-    processes (memfd, shm, DRM buffers) are the next step.
+    memories per tab; past that a program falls back to the kernel's memory.
+55. **Shared memory between isolated processes, MMU on by default** (`kernel/patches/0010`, `docs/MMU.md`):
+    a writable `MAP_SHARED` mapping of a memfd, shm or DRM dumb buffer is, in an isolated process, a copy in
+    its own memory; the object stays in kernel memory with a shadow of the last merge. A small
+    multi-memory Wasm module (`docs/sync.wat`) merges the three copies word by word (the process's change
+    goes to the object, somebody else's change comes to the process) at the system calls that can hand data
+    on or take it in: writes and reads on sockets, pipes and mapped files, poll and epoll, process-shared
+    futexes, `msync`, `munmap`, DRM ioctls, `exit` and `wait`. Wayland, KWin, Plasma and Konsole run
+    isolated; `kernel.wasm_isolate` defaults to 1. Merging costs about 0.25 ms per MB of mapped buffer. The
+    KWin test now clicks below KWin's Breeze title bar (it clicked at the top edge of the window before).
 
 ## C++ (`wasm-c++`)
 

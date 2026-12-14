@@ -13,6 +13,10 @@
   let user_memory = null;
   let user_mm = 0;  // the mm (struct mm_struct *) user_memory belongs to, when isolated
   const user_mem = () => user_memory || memory;
+  // Shared mappings in isolated processes (docs/MMU.md, phase 2): the three-way merge module and its instances.
+  const SYNC_WASM = "AGFzbQEAAAABEAJgA39/fwF/YAR/f39/AX8CGQIDZW52AXUCAwGAgAQDZW52AWsCAwGAgAQDAwIAAQcIAQRzeW5jAAEK0QECUgEDfiAAKQMAIQMgAilDAQAhBCADIARSBEAgASADN0MBACACIAM3QwEAQQEPCyABKUMBACEFIAUgBFIEQCAAIAU3AwAgAiAFN0MBAEEBDwtBAAt8AQJ/IAAgA2ohBAJAA0AgACAETw0BIAD9AAQAIAL9AEQBAP0j/WMgAf0ARAEAIAL9AEQBAP0j/WNxRQRAIAUgACABIAIQAGohBSAFIABBCGogAUEIaiACQQhqEABqIQULIABBEGohACABQRBqIQEgAkEQaiECDAALCyAFCw==";
+  let sync_module = null;
+  const sync_instances = new WeakMap();
   let user_u8_cache = null;
   const user_u8 = () => {
     const buffer = user_mem().buffer;
@@ -261,6 +265,19 @@
         else k.set(u.subarray(user, user + ok), kernel);
       }
       return count - ok;
+    },
+
+    /// Merge a shared mapping's process copy, kernel object and shadow (see wasm_user_sync() in asm/wasm.h).
+    /// The three-way merge is a small multi-memory Wasm module (source: docs/sync.wat; assembled with wabt, multi-memory and SIMD).
+    wasm_user_sync: (uaddr, kaddr, saddr, n) => {
+      const own = user_mem();
+      let sync = sync_instances.get(own);
+      if (!sync) {
+        sync_module ||= new WebAssembly.Module(Uint8Array.from(atob(SYNC_WASM), (c) => c.charCodeAt(0)));
+        sync = new WebAssembly.Instance(sync_module, { env: { u: own, k: memory } }).exports.sync;
+        sync_instances.set(own, sync);
+      }
+      return sync(Number(uaddr), Number(kaddr), Number(saddr), Number(n));
     },
 
     wasm_user_clear: (uaddr, n) => {

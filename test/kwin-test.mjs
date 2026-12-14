@@ -135,7 +135,10 @@ try {
     // qt-demo reports the button again when KWin resizes the window: use the last report.
     const reports = [...((await run("cat /tmp/qt.log", 20000)) || "").matchAll(/window shown \d+x\d+, frame margins \d+,\d+, button center (\d+),(\d+)/g)];
     const last = reports.length ? reports[reports.length - 1] : [null, shown[5], shown[6]];
-    const [x, y] = at(Number(last[1]), Number(last[2]));
+    // KWin draws the Breeze title bar above the client area (36 px at scale 1), and Qt, a Wayland client,
+    // reports the button relative to its own surface (frame margins 0,0): add the title bar to get screen coordinates.
+    const TITLE_BAR = 36;
+    const [x, y] = at(Number(last[1]), Number(last[2]) + TITLE_BAR);
     for (let i = 0; i < 5; i++) {
       await input(1, 3, 0, x - 20 + i * 5); await input(1, 3, 1, y); await input(1, 0, 0, 0);
       await sleep(200);

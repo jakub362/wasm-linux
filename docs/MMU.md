@@ -1,9 +1,10 @@
 # Separate address spaces ("MMU") for Wasm Linux
 
-Status: phase 1 done (2026-12-14): `kernel.wasm_isolate=1` runs every new program in its own memory.
-`systest` passes everything except shared memory between processes (phase 2); BusyBox, figlet, SQLite and
-Qt's QProcess (`qprocesstest`) work; a shell loop, `md5sum` and `cat` of 32 MiB and 20 execs take the same
-time as without isolation (within the noise of a few runs).
+Status: phases 1-3 done (2026-12-14): every new program runs in its own memory (`kernel.wasm_isolate`,
+default 1). `systest` passes everything except the two known gaps (dlopen, memfd sealing); BusyBox, figlet,
+SQLite, Qt's QProcess, tinywl and Qt on Wayland, KWin, Plasma and Konsole work isolated; a shell loop,
+`md5sum` and `cat` of 32 MiB and 20 execs take the same time as without isolation (within the noise of a
+few runs). Left: phase 4 (`fork()` without exec).
 
 ## Goal and constraint
 
@@ -48,16 +49,30 @@ are kernel pages, and user pointers are kernel addresses. With separate memories
 
 What changes for a program: nothing; its code is the same `.wasm`, linked as today.
 
-## Shared memory (phase 2)
+## Shared memory (phase 2, done)
 
 `MAP_SHARED` mappings (Wayland `wl_shm` pools in memfds, SysV shm, DRM dumb buffers) must show the
-same bytes in several memories. Wasm can't map one buffer into two memories, so the kernel keeps
-the shared object in kernel memory and copies: from a process into the object when that process
-makes a system call that can hand the data to someone else (socket and pipe writes, futex wakes,
-`msync`, `munmap`, DRM page flips), and from the object into a process when it makes a system call
-that can receive (socket and pipe reads, `poll` returns, futex waits). That matches how Wayland and
-DRM use shared memory (draw, then send a message). Lock-free data structures shared between
-processes (rare outside audio servers) won't work this way.
+same bytes in several memories. Wasm can't map one buffer into two memories, so the object stays in
+kernel memory (its address comes from the file's `get_unmapped_area`, as for any nommu shared mapping)
+and each isolated process has a copy in its own memory (`do_mmap_wasm_shared()` in `mm/nommu.c`), plus
+a *shadow*: what the copy and the object looked like at the last merge. A merge
+(`wasm_shared_sync()`, `arch/wasm/kernel/uaccess.c`) compares word by word: a word the process changed
+goes to the object (and the shadow); a word that changed in the object comes to the process; if both
+changed, the process wins. Two processes that write different parts of one object therefore don't
+overwrite each other's work. The merge itself is a multi-memory Wasm module with SIMD (`docs/sync.wat`,
+embedded in `web/linux-worker.js`); 8 MB take about 2 ms when nothing changed.
+
+Merges happen at system calls that can hand data on or take it in (`wasm_shared_sync_hook()`, called
+around every system call of a process that has shared mappings):
+
+- before: socket sends, writes to pipes/sockets/devices and to files someone has mapped, `futex` on a
+  process-shared futex, `msync`, `munmap`, `mremap`, DRM ioctls, `exit`;
+- after: socket receives, reads that returned data, `poll`/`epoll`/`select` that returned events, writes
+  to mapped files (to see what the file holds now), `futex`, `wait`.
+
+That matches how Wayland and DRM use shared memory (draw, then send a message; receive a message, then
+read). Lock-free data structures shared between processes (rare outside audio servers) won't work this
+way. A read-only shared mapping of a file nobody has open for writing is just a private copy.
 
 ## fork (phase 4)
 
@@ -76,8 +91,9 @@ fork without exec are built with Binaryen's Asyncify (only those programs pay fo
 ## Phases
 
 1. (done) Isolated memory for programs that don't use `MAP_SHARED` (`kernel.wasm_isolate` sysctl or
-   `wasm_isolate=1` boot parameter, off by default): uaccess, mmap/munmap/mremap, exec, threads,
+   `wasm_isolate=1` boot parameter; at first off by default): uaccess, mmap/munmap/mremap, exec, threads,
    signals, futexes, `/proc/PID/cmdline`. Test: `systest`, BusyBox, figlet, sqlite, `qprocesstest`.
-2. `MAP_SHARED` by copying at system calls; memfd, shm, DRM dumb buffers.
-3. KWin, Wayland clients and Plasma isolated; isolation on by default.
+2. (done) `MAP_SHARED` by merging at system calls; memfd, shm, DRM dumb buffers. Test: `systest`
+   (shm-processes, shm-socket, shm-grow, memfd, sysv-shm), tinywl, Qt on Wayland.
+3. (done) KWin, Wayland clients and Plasma isolated; isolation on by default (`wasm_isolate=1`).
 4. `fork()` without exec (Asyncify), `/proc/PID/mem`, `process_vm_readv`.
