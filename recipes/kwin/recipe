@@ -3,7 +3,7 @@
 # the kernel's DRM device and takes input through libinput. startkwin starts
 # it on the Screen tab.
 name=kwin
-version=6.8.4.1
+version=6.8.4.2
 mode=native
 desc="KWin, KDE's Wayland compositor (no Plasma, Mesa software OpenGL); run: startkwin qt-demo"
 depends="xkb-data,libinput,fonts-dejavu,dbus"
@@ -38,6 +38,16 @@ edit("src/CMakeLists.txt",
      "target_link_libraries(kwin_wayland PRIVATE \"${WL_BREEZE_DECORATION}\" KF6::IconThemes KF6::ColorScheme\n"
      "    KF6::GuiAddons KF6::ConfigGui KF6::CoreAddons KF6::I18n KDecoration3::KDecoration Qt6::DBus)\n"
      "target_link_libraries(kwin_wayland PRIVATE\n    KWinQpaPlugin\n")
+# Without logind KWin's NoopSession opens the DRM and input devices itself,
+# and blocking, where logind hands out O_NONBLOCK fds. When a page flip took
+# over a second (a busy machine: the commit thread's watchdog), KWin pinged
+# its main thread to read DRM events (DrmCommitThread::handlePing); if the
+# main thread had already consumed the flip, that read() blocked forever:
+# KWin stopped serving clients and plasmashell hung at startup with a black
+# screen (plasma 6.8.4.37/38, caught with test/plasma-probe.mjs STACKS and
+# fdstat). Open them non-blocking, like logind does.
+edit("src/core/session_noop.cpp", "::open(fileName.toUtf8().data(), O_RDWR | O_CLOEXEC);",
+     "::open(fileName.toUtf8().data(), O_RDWR | O_CLOEXEC | O_NONBLOCK);")
 PY
 	[ -f "$WL_DEPS/usr/plugins/org.kde.kdecoration3/liborg.kde.breeze.a" ] || { echo "kwin: Breeze decoration archive missing" >&2; return 1; }
 	# KWin generates code with its own Wayland scanner, which runs on the build machine.

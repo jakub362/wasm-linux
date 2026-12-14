@@ -1,14 +1,16 @@
 name=systest
-version=1.0
+version=1.1
 mode=native
-desc="Checks the kernel features desktop apps need (threads, shared memory, sockets...)"
+desc="Checks the kernel features desktop apps need (threads, shared memory, sockets...); fdstat PID shows what a program waits on"
 depends=""
 source="local:$recipedir/src"
 
 build() {
-	$CC $CFLAGS -o systest systest.c $LDFLAGS
+	$CC $CFLAGS -o systest systest.c $LDFLAGS || return 1
+	$CC $CFLAGS -o fdstat fdstat.c $LDFLAGS
 }
 
 package() {
-	install -Dm755 systest "$pkgdir/usr/bin/systest"
+	install -Dm755 systest "$pkgdir/usr/bin/systest" || return 1
+	install -Dm755 fdstat "$pkgdir/usr/bin/fdstat"
 }

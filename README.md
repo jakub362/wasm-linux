@@ -263,6 +263,13 @@ These go on top of linux-wasm and are worth sending upstream:
     (Qt's child between `clone()` and `execve()`) that meant `std::terminate()` ("libc++abi:
     terminating"). The worker now traps (`unreachable`), which Wasm code can't catch, and turns it back
     into its exec/panic signal where it catches it. Needs the updated site.
+53. **KWin froze when a page flip was slow** (`recipes/kwin`): without logind, KWin's `NoopSession` opened
+    the DRM and input devices blocking (logind hands out `O_NONBLOCK` fds). When a page flip took over a
+    second, KWin's commit thread had the main thread read DRM events; if the main thread had already
+    consumed the flip, that `read()` blocked forever and KWin stopped serving clients: plasmashell hung
+    at startup with a black screen, more often on a busy machine. Found with `STACKS` (KWin's main thread
+    in `drm_read` under `DrmCommitThread::handlePing`) and `fdstat` (`pkg install systest`). The devices
+    are opened non-blocking now.
 
 ## C++ (`wasm-c++`)
 
@@ -321,6 +328,11 @@ canvas events --> shared ring buffer --> wasm_driver_input_get --> wasm_input --
 - memfd sealing (`F_ADD_SEALS`): needs shmem, which needs an MMU. Wayland and Mesa ignore it.
 - `dlopen`: no dynamic loader yet (every thread is a worker with its own function table, so loading code
   into a running process needs its own milestone). Qt is linked statically, plugins included.
+
+The package also has `fdstat PID...`: for each open file of a running program (taken with `pidfd_getfd`,
+nothing is consumed) the bytes queued to read and, for sockets, sent but not yet read by the peer, plus
+what a zero-timeout `poll()` reports. With `STACKS` (`test/plasma-probe.mjs`) it tells a lost wakeup
+(data queued, the program asleep in `poll()`) from a program blocked somewhere else.
 
 Notes: a process sees 1 CPU in `sysconf(_SC_NPROCESSORS_ONLN)` because it is pinned to its own CPU (threads
 still run in parallel, each on its own CPU while there are free ones). A thread on a CPU that isn't up yet
@@ -431,13 +443,8 @@ qt-demo --Wayland--> KWin 6.8 (OpenGL ES compositing: Mesa softpipe, libinput) -
   Wayland apps, e.g. `qt-demo`). Not built yet: System Settings and the KCMs, notifications,
   audio/network applets. KRunner's applications/locations/shell runners are built but not linked in,
   so Kickoff's search finds nothing yet. Log: `/tmp/plasmashell.log`.
-  Known issue: plasmashell sometimes never gets past its startup (black screen; its log ends after
-  "plasmashell icon theme"), more often on a busy machine; reload the page and run `startplasma` again.
-  Call stacks of the hung state (`STACKS`, below) show plasmashell and KWin both idle, each waiting
-  on the Wayland socket for the other: once in the `ShellCorona` constructor (a KWayland roundtrip
-  whose reply never wakes it), once in the event loop before the first screen-order event. That looks
-  like a lost wakeup between the two programs, not a Plasma bug; it was first taken for the runners
-  (6.8.4.37 left them out because of it).
+  plasmashell used to hang at startup now and then (black screen, log ending after "plasmashell icon
+  theme"): KWin's main thread was stuck reading the DRM device (fix 53).
 - **KDE apps** (`pkg install konsole dolphin`): Konsole and Dolphin 26.12, each one static program with
   the frameworks it uses and its runtime plugins (`pkgtools/kde-app-plugins.sh`: the KIO file worker,
   KWindowSystem's Wayland plugin, the icon engine, the Breeze style, plus per app: URL filters, Konsole's
