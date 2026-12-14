@@ -193,8 +193,10 @@ wl_kde_build() {
 	# Everything is static here (wasm-ld can't make shared libraries): plugins
 	# and libraries that insist on SHARED or MODULE become static libraries.
 	# A program that wants such a plugin links it in and registers it.
+	# Also when the type ends the line ("add_library(konsolepart MODULE" with
+	# the sources below: Konsole, Breeze).
 	find . -type f \( -name CMakeLists.txt -o -name '*.cmake' \) | xargs sed -i -E \
-		's/add_library\(([[:space:]]*[A-Za-z0-9_.${}+-]+)[[:space:]]+(SHARED|MODULE)([[:space:])])/add_library(\1 STATIC\3/' || return 1
+		's/add_library\(([[:space:]]*[A-Za-z0-9_.${}+-]+)[[:space:]]+(SHARED|MODULE)([[:space:])]|$)/add_library(\1 STATIC\3/' || return 1
 	wl_cmake -DQT_HOST_PATH="$WL_HOST/qt6" -DKF6_HOST_TOOLING="$WL_HOST/kf6/lib/cmake" \
 		-DBUILD_TESTING=OFF -DBUILD_QCH=OFF \
 		-DBUILD_PYTHON_BINDINGS=OFF -DBUILD_DESIGNERPLUGIN=OFF -DBUILD_EXAMPLES=OFF \
@@ -208,7 +210,28 @@ wl_kde() {
 	wl_cmake_install
 }
 wl_cmake_install() {
-	DESTDIR="${1:-$WL_DEPS}" ninja -C _build install
+	DESTDIR="${1:-$WL_DEPS}" ninja -C _build install || return 1
+	# Into the staging sysroot: exported static libraries also need their
+	# private dependencies found (pkgtools/cmake-static-deps.py).
+	if [ -z "${1:-}" ] && [ -f _build/install_manifest.txt ]; then
+		python3 -I "$WL_HOME/pkgtools/cmake-static-deps.py" "$WL_DEPS" _build/install_manifest.txt || return 1
+		# Internal static libraries (made static by wl_kde_build, or
+		# STATIC/OBJECT helpers upstream never installs) are needed by
+		# whoever links the installed ones: plasmashell with KNewStuff's
+		# QML plugin (knewstuff_qml_STATIC), Dolphin with konsolepart
+		# (Konsole's keyboardtranslator, colorscheme, containers). Copy
+		# every static library the build made and did not install.
+		local a
+		find _build -name 'lib*.a' ! -path '*/CMakeFiles/*' | while read -r a; do
+			grep -q "/${a##*/}\$" _build/install_manifest.txt && continue
+			if [ -e "$WL_DEPS/usr/lib/${a##*/}" ] && ! cmp -s "$a" "$WL_DEPS/usr/lib/${a##*/}"; then
+				echo "wl_cmake_install: not copying ${a##*/}: another project installed one with that name" >&2
+				continue
+			fi
+			echo "wl_cmake_install: copying uninstalled static library ${a##*/}" >&2
+			cp "$a" "$WL_DEPS/usr/lib/" || exit 1
+		done || return 1
+	fi
 }
 
 # wl_meson [options]: configure and build a meson project for Wasm Linux in _build.

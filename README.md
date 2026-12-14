@@ -235,6 +235,20 @@ These go on top of linux-wasm and are worth sending upstream:
 45. **Resources in static libraries:** KWin's OpenGL shaders are Qt resources in libkwin, and a static
     library's resource initializer is only linked in when something refers to it ("Failed to read base
     shader"). `main()` calls `Q_INIT_RESOURCE` (`recipes/kwin/0001`).
+46. **Static KDE packages, private dependencies:** a static library's private dependencies end up in its
+    exported link interface, but its CMake package only finds the public ones ("The link interface of
+    target KF6::NewStuffWidgets contains: Qt6::QuickWidgets but the target was not found").
+    `pkgtools/cmake-static-deps.py` adds the missing `find_dependency()` calls after every install into
+    the staging sysroot.
+47. **Uninstalled internal static libraries:** upstream never installs helper libraries like KNewStuff's
+    `knewstuff_qml_STATIC` or Konsole's `keyboardtranslator`, which static users of the installed ones
+    (plasmashell with KNewStuff's QML plugin, Dolphin with Konsole's KPart) need. `wl_cmake_install`
+    copies every static library a build made and did not install.
+48. **`MODULE` at the end of the line:** `wl_kde_build` turns `SHARED`/`MODULE` libraries into static
+    ones, but missed `add_library(konsolepart MODULE` with the sources on the next lines; wasm-ld then
+    tried to make a shared library.
+49. **Duplicate helpers:** KF6I18n and KF6WidgetsAddons both define `removeAcceleratorMarker()`; a program
+    using both (Dolphin) failed with "duplicate symbol". KWidgetsAddons' copy is renamed.
 
 ## C++ (`wasm-c++`)
 
@@ -400,8 +414,21 @@ qt-demo --Wayland--> KWin 6.8 (OpenGL ES compositing: Mesa softpipe, libinput) -
   desktop (Breeze's "Next" image wallpaper, `~/Desktop` icons through KIO), the default panel (Kickoff,
   pager, task manager, system tray, digital clock, show desktop) and the desktop's right-click menu, in the
   Breeze look: the Breeze widget style in plasmashell and KWin's Breeze window decoration (title bars of
-  Wayland apps, e.g. `qt-demo`). Not built yet: System Settings and the KCMs, KRunner's runner plugins
-  (Kickoff's search finds nothing), notifications, audio/network applets. Log: `/tmp/plasmashell.log`.
+  Wayland apps, e.g. `qt-demo`). Not built yet: System Settings and the KCMs, notifications,
+  audio/network applets. KRunner's applications/locations/shell runners are built but not linked in:
+  with them plasmashell stopped early in its startup, so Kickoff's search finds nothing yet. Log:
+  `/tmp/plasmashell.log`.
+- **KDE apps** (`pkg install konsole dolphin`): Konsole and Dolphin 26.12, each one static program with
+  the frameworks it uses and its runtime plugins (`pkgtools/kde-app-plugins.sh`: the KIO file worker,
+  KWindowSystem's Wayland plugin, the icon engine, the Breeze style, plus per app: URL filters, Konsole's
+  KPart for Dolphin's terminal panel, Dolphin's context menu actions). Their `.desktop` files put them
+  in Kickoff. Without: ICU (Konsole's right-to-left text), Qt Multimedia, Baloo, fts (Dolphin's
+  recursive folder sizes), the KIO workers that run as separate programs upstream (trash, sftp, ...).
+  Not working yet: starting other programs from Qt (Konsole's shell, launching apps from Kickoff or
+  Dolphin). QProcess needs `fork()`, which a system without an MMU doesn't have; `qprocesstest`
+  (`pkg install qprocesstest`) checks it. Starting children with `clone(CLONE_VM|CLONE_VFORK)` like
+  BusyBox hush got Qt's child running, but the parent then received SIGABRT once the child exited
+  (2026-12-14); that's the next thing to fix (roadmap item 7).
 - `test/plasma-probe.mjs`: boots, installs plasma, `startplasma`, then screenshots (`SHOTS=120,200`) and the
   logs; `PREP="..."` runs commands before, `VM_ENV="QT_LOGGING_RULES='kf.kio.*=true'"` sets the session's
   environment, `MID="..." MID_AT=240` runs a command during the session (a window, or with `MID_FG=1` a log
@@ -415,8 +442,9 @@ qt-demo --Wayland--> KWin 6.8 (OpenGL ES compositing: Mesa softpipe, libinput) -
 3. A software-rendered Wayland compositor and a first Wayland app (done)
 4. Qt 6 (software rendering) and C++ (done; static linking)
 5. KDE Frameworks, Mesa (software OpenGL ES), KWin 6.8 with OpenGL compositing (done) and the Plasma
-   shell (done: desktop and default panel; next: System Settings, runners, notifications)
-6. fork, and shared libraries/dlopen
+   shell (done: desktop, default panel, Breeze; next: Kickoff search (runners), System Settings, notifications)
+6. KDE apps: Konsole, Dolphin (built; next: System Settings, more apps, LibreOffice)
+7. Starting programs from Qt/KDE (QProcess without fork), shared libraries/dlopen
 
 ## CI (GitHub Actions)
 

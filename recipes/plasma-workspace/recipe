@@ -32,7 +32,8 @@ build() {
 	# (6.8.4.35); fail here rather than in the plasmashell link.
 	for f in plugins/plasma/applets/org.kde.plasma.digitalclock.a plugins/plasma/applets/org.kde.plasma.systemtray.a \
 		plugins/plasma/containmentactions/liborg.kde.contextmenu.a lib/libsystemtray_static.a lib/libdbusmenuqt.a \
-		lib/libplasma_wallpaper_imageplugin_static.a lib/libplasma_defaultwallpaper.a share/plasma/wallpapers/org.kde.image/contents/ui/main.qml; do
+		lib/libplasma_wallpaper_imageplugin_static.a lib/libplasma_defaultwallpaper.a share/plasma/wallpapers/org.kde.image/contents/ui/main.qml \
+		plugins/kf6/krunner/libkrunner_services.a plugins/kf6/krunner/liblocations.a plugins/kf6/krunner/libkrunner_shell.a; do
 		[ -f "$WL_DEPS/usr/$f" ] || { echo "plasma-workspace: $f not installed; plugins:" >&2; find "$WL_DEPS/usr/plugins/plasma" -name '*.a' >&2; return 1; }
 	done
 }

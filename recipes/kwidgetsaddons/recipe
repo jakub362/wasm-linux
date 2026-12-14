@@ -1,4 +1,8 @@
 # KDE additions to QtWidgets. Static; built with wl_kde (pkg-build).
+# Its internal helper removeAcceleratorMarker() (common_helpers.cpp) has a
+# twin with the same name in KF6I18n; static programs that use both
+# members (Dolphin) failed with "duplicate symbol", so this copy is
+# renamed.
 name=kwidgetsaddons
 version=6.32.0
 kind=lib
@@ -7,5 +11,9 @@ makedepends="extra-cmake-modules kf6-host-tools qtbase"
 source="https://download.kde.org/stable/frameworks/6.32/kwidgetsaddons-6.32.0.tar.xz|53b2f5a65df51be4c15ed14c936aad480ab3e3425a4ea6ed95897ee48e173de9"
 
 build() {
-	wl_kde
+	printf '\ntarget_compile_definitions(KF6WidgetsAddons PRIVATE removeAcceleratorMarker=kwidgetsaddons_removeAcceleratorMarker)\n' >> src/CMakeLists.txt || return 1
+	wl_kde || return 1
+	if "$REAL_LLVM/llvm-nm" -g --defined-only "$WL_DEPS/usr/lib/libKF6WidgetsAddons.a" 2>/dev/null | grep -q ' _Z23removeAcceleratorMarkerRK7QString$'; then
+		echo "kwidgetsaddons: removeAcceleratorMarker not renamed" >&2; return 1
+	fi
 }

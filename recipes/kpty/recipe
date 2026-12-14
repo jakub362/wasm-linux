@@ -1,0 +1,14 @@
+# KDE pseudo-terminal library (KPty, KPtyProcess): Konsole's terminal
+# sessions. Static; built with wl_kde (pkg-build). No utempter (login
+# records are not written).
+name=kpty
+version=6.32.0
+kind=lib
+desc="KDE pseudo terminal library"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kcoreaddons ki18n"
+source="https://download.kde.org/stable/frameworks/6.32/kpty-6.32.0.tar.xz|ed8a6feee493a1b98930fb78d40e09a5a7983ec2f29ced0afc83ffbdb54f6152"
+
+build() {
+	wl_kde -DCMAKE_DISABLE_FIND_PACKAGE_UTEMPTER=ON || return 1
+	[ -f "$WL_DEPS/usr/lib/libKF6Pty.a" ] || { echo "kpty: libKF6Pty.a not installed" >&2; return 1; }
+}

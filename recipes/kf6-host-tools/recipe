@@ -1,4 +1,5 @@
-# KDE tools for the build machine: kconfig_compiler (turns .kcfg files into C++).
+# KDE tools for the build machine: kconfig_compiler (turns .kcfg files into C++)
+# and KCMUtils' kcmdesktopfilegenerator.
 # Installed into $WL_HOST/kf6; KDE recipes find it with KF6_HOST_TOOLING.
 # kpackagetool6 is only listed (KWin's scripted effects need it at install
 # time, and those aren't built here), so it is a stub that does nothing.
@@ -13,6 +14,17 @@ build() {
 	rm -rf po poqm
 	wl_host_cmake "$WL_HOST/kf6" -DECM_DIR="$WL_DEPS/usr/share/ECM/cmake" -DKDE_INSTALL_LIBDIR=lib \
 		-DBUILD_TESTING=OFF -DBUILD_QCH=OFF -DKCONFIG_USE_GUI=OFF -DKCONFIG_USE_QML=OFF -DUSE_DBUS=OFF || return 1
+	# kcmdesktopfilegenerator (KCMUtils' kcmutils_generate_desktop_file):
+	# KF6KCMUtilsConfig.cmake includes its tooling targets from
+	# KF6_HOST_TOOLING when cross-compiling, so every consumer of KCMUtils
+	# (Dolphin) needs it even if it generates nothing.
+	local kcm
+	kcm=$(wl_fetch "https://download.kde.org/stable/frameworks/6.32/kcmutils-6.32.0.tar.xz|473395787e6921d37298e191cc1718f8818f630b98bdf312583ad25606f6a09e") || return 1
+	rm -rf _kcmutils && mkdir _kcmutils && tar -xf "$kcm" -C _kcmutils --strip-components=1 || return 1
+	(cd _kcmutils && rm -rf po poqm && wl_host_cmake "$WL_HOST/kf6" -DECM_DIR="$WL_DEPS/usr/share/ECM/cmake" \
+		-DKDE_INSTALL_LIBDIR=lib -DTOOLS_ONLY=ON -DBUILD_TESTING=OFF -DBUILD_QCH=OFF) || return 1
+	[ -f "$WL_HOST/kf6/lib/cmake/KF6KCMUtils/KF6KCMUtilsToolingTargets.cmake" ] ||
+		{ echo "kf6-host-tools: KCMUtils tooling targets not installed" >&2; return 1; }
 	local d="$WL_HOST/kf6/lib/cmake/KF6Package"
 	mkdir -p "$d" && cat > "$d/KF6PackageToolsTargets.cmake" <<'CM'
 if(NOT TARGET KF6::kpackagetool6)

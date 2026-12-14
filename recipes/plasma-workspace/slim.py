@@ -1,8 +1,9 @@
 """Trim plasma-workspace to the Plasma shell and what it needs.
 
 Run in the source tree. Keeps libkworkspace, the shell's QML components,
-plasmashell, plasma-windowed, the look-and-feel package and the color and
-image wallpapers; leaves out the KCMs, runners, applets, session management,
+plasmashell, plasma-windowed, the look-and-feel package, the color and
+image wallpapers and three KRunner plugins; leaves out the KCMs, the other
+runners and applets, session management,
 lock screen, Xwayland bits and the rest (and the frameworks only they need).
 """
 import re
@@ -43,7 +44,7 @@ def edit(path, pairs):
 #   built from (KServiceGroup).
 KEEP = ["libkworkspace", "libtaskmanager", "libdbusmenuqt", "libclock", "libkmpris",
         "components", "shell", "plasma-windowed", "lookandfeel", "wallpapers",
-        "containmentactions", "applets", "menu"]
+        "containmentactions", "applets", "menu", "runners"]
 
 edit("CMakeLists.txt", [
     # No Qt Location/Positioning here (only the weather and night light parts use them).
@@ -133,6 +134,14 @@ edit("wallpapers/image/CMakeLists.txt", [
     ("install(FILES wallpaper.knsrc wallpaper-mobile.knsrc DESTINATION ${KDE_INSTALL_KNSRCDIR})\n", ""),
     ("install(TARGETS plasma-apply-wallpaperimage DESTINATION ${KDE_INSTALL_BINDIR})\n", ""),
 ])
+# KRunner plugins for Kickoff's search: applications (services), URLs and
+# paths (locations), shell commands (shell). Not Baloo, bookmarks,
+# calculator (Qalculate), sessions, web shortcuts, help, kill. Built, but
+# not linked into plasmashell yet (recipes/plasma/static-link.sh: with
+# them it stops early in its startup).
+open("runners/CMakeLists.txt", "w").write(
+    "add_subdirectory(services)\nadd_subdirectory(locations)\nadd_subdirectory(shell)\n")
+
 edit("wallpapers/CMakeLists.txt", [
     ("set_property(TARGET plasma_defaultwallpaper PROPERTY POSITION_INDEPENDENT_CODE ON)\n",
      "set_property(TARGET plasma_defaultwallpaper PROPERTY POSITION_INDEPENDENT_CODE ON)\n"

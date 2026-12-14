@@ -1,0 +1,133 @@
+# Konsole, KDE's terminal emulator. One static program: the KDE frameworks
+# it uses plus its runtime plugins (pkgtools/kde-app-plugins.sh). Built and
+# packaged, but it can't start its shell yet: QProcess needs fork(), which
+# Wasm Linux (no MMU) doesn't have (README, KDE apps; recipes/qprocesstest).
+# Changes for Wasm Linux:
+# - ICU is not built; its BiDi/Arabic-shaping calls go to a small shim
+#   (no right-to-left reordering or shaping, left-to-right text as usual).
+# - No Qt Multimedia (not built): inline audio output is dropped. No libssh (the SSH
+#   config lookup), no X11, no SSH Manager/Quick Commands plugins.
+# The KPart (konsolepart) is installed into the staging sysroot for
+# Dolphin's terminal panel, so this is also a library recipe (kind=lib:
+# built once, not again for every recipe that needs the KPart).
+name=konsole
+version=26.12.0
+mode=native
+kind=lib
+desc="Konsole, KDE's terminal emulator"
+depends="fonts-dejavu,breeze-icons"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtsvg qtdeclarative kbookmarks kconfig kconfigwidgets kcoreaddons kcrash kguiaddons ki18n kiconthemes kio knewstuff knotifications knotifyconfig kparts kservice ktextwidgets kwidgetsaddons kwindowsystem kxmlgui kpty kdbusaddons kglobalaccel breeze"
+source="https://download.kde.org/stable/release-service/26.12.0/src/konsole-26.12.0.tar.xz|91713d56582b28da2545a12498791a40e53ffa1387945e2f23ace7b99ec3e3aa"
+
+build() {
+	# ICU shim: exactly the ICU API TerminalDisplay.cpp uses.
+	mkdir -p wl-icu/unicode || return 1
+	cat > wl-icu/unicode/utypes.h <<'H'
+// Wasm Linux: minimal stand-in for the ICU calls Konsole makes (BiDi
+// reordering, Arabic shaping); ICU is not built. Identity mapping, no
+// shaping: text is shown in logical (left-to-right) order.
+#pragma once
+#include <cstdint>
+typedef char16_t UChar;
+typedef int32_t UChar32;
+typedef uint8_t UBiDiLevel;
+typedef int UErrorCode;
+enum { U_ZERO_ERROR = 0 };
+enum UCharDirection { U_LEFT_TO_RIGHT = 0, U_CHAR_DIRECTION_COUNT = 23 };
+#define UBIDI_DEFAULT_LTR 0xfe
+#define U_SHAPE_LETTERS_SHAPE 8
+#define U_SHAPE_LENGTH_FIXED_SPACES_NEAR 0
+#define U_SHAPE_AGGREGATE_TASHKEEL_NOOP 0
+struct UBiDi { int32_t length; };
+typedef UCharDirection UBiDiClassCallback(const void *context, UChar32 c);
+inline UBiDi *ubidi_open() { return new UBiDi{0}; }
+inline void ubidi_close(UBiDi *b) { delete b; }
+inline void ubidi_setClassCallback(UBiDi *, UBiDiClassCallback *, const void *, UBiDiClassCallback **, const void **, UErrorCode *) { }
+inline void ubidi_setPara(UBiDi *b, const UChar *, int32_t length, UBiDiLevel, UBiDiLevel *, UErrorCode *) { b->length = length; }
+inline int32_t ubidi_getProcessedLength(const UBiDi *b) { return b->length; }
+inline void ubidi_getVisualMap(UBiDi *b, int32_t *map, UErrorCode *) { for (int32_t i = 0; i < b->length; ++i) map[i] = i; }
+inline int32_t u_shapeArabic(const UChar *src, int32_t length, UChar *dst, int32_t capacity, uint32_t, UErrorCode *)
+{
+    const int32_t n = length < capacity ? length : capacity;
+    for (int32_t i = 0; i < n; ++i) dst[i] = src[i];
+    return n;
+}
+H
+	for h in ubidi uchar ushape; do echo '#include "utypes.h"' > wl-icu/unicode/$h.h; done
+	sh "$WL_HOME/pkgtools/kde-app-plugins.sh" "$PWD/_wl" kf6/urifilters || return 1
+	python3 -I - "$PWD" <<'PY' || return 1
+import sys
+src = sys.argv[1]
+def edit(path, pairs):
+    s = open(path).read()
+    for old, new in pairs:
+        assert s.count(old) == 1, f"{path}: no single match for {old!r}"
+        s = s.replace(old, new)
+    open(path, "w").write(s)
+edit("CMakeLists.txt", [
+    ("    Core\n    Multimedia\n    PrintSupport\n", "    Core\n    PrintSupport\n"),
+    ("find_package(ICU 61.0 COMPONENTS uc i18n REQUIRED)",
+     "# Wasm Linux: ICU shim (wl-icu/unicode, see recipes/konsole).\n"
+     "add_library(ICU::uc INTERFACE IMPORTED)\n"
+     "set_target_properties(ICU::uc PROPERTIES INTERFACE_INCLUDE_DIRECTORIES \"${CMAKE_SOURCE_DIR}/wl-icu\")\n"
+     "add_library(ICU::i18n INTERFACE IMPORTED)"),
+])
+edit("src/CMakeLists.txt", [
+    ("        Qt::Multimedia\n", ""),
+    ("install(TARGETS konsole ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})",
+     "include(\"%s/_wl/wl_app_plugins.cmake\")\nwl_app_plugins(konsole)\n"
+     "install(TARGETS konsole ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})" % src),
+])
+# Inline audio (iTerm2's OSC 1337 media) plays through Qt Multimedia,
+# which is not built: such output is dropped.
+edit("src/Vt102Emulation.h", [
+    ("#include <QMediaPlayer>\n", ""),
+    ("    void deletePlayer(QMediaPlayer::MediaStatus);", "    void deletePlayer(int);"),
+    ("    QMediaPlayer *player;", "    QObject *player;"),
+])
+edit("src/Vt102Emulation.cpp", [
+    ("#include <QAudioOutput>\n", ""),
+    ("""            if (player == nullptr) {
+                player = new QMediaPlayer(this);
+                player->setAudioOutput(new QAudioOutput(player));
+                connect(player, &QMediaPlayer::mediaStatusChanged, this, &Vt102Emulation::deletePlayer);
+            }
+            QBuffer *buffer = new QBuffer(player);
+            buffer->setData(tokenData);
+            buffer->open(QIODevice::ReadOnly);
+            delete (QIODevice *)(player->sourceDevice());
+            player->setSourceDevice(buffer);
+            player->play();
+            return;""", """            tokenData.clear(); // Wasm Linux: no Qt Multimedia
+            return;"""),
+    ("""void Vt102Emulation::deletePlayer(QMediaPlayer::MediaStatus mediaStatus)
+{
+    if (mediaStatus == QMediaPlayer::EndOfMedia || mediaStatus == QMediaPlayer::InvalidMedia) {
+        QIODevice *buffer = (QIODevice *)(player->sourceDevice());
+        buffer->deleteLater();
+        player->deleteLater();
+        player = nullptr;
+    }
+}""", "void Vt102Emulation::deletePlayer(int)\n{\n}"),
+])
+edit("src/main.cpp", [
+    ("int main(int argc, char *argv[])\n{\n",
+     "extern void wlRegisterAppPlugins(); // Wasm Linux: pkgtools/kde-app-plugins.sh\n\n"
+     "int main(int argc, char *argv[])\n{\n    wlRegisterAppPlugins();\n"),
+])
+PY
+	wl_kde -DWITH_X11=OFF -DWITH_LIBSSH=OFF -DENABLE_PLUGIN_SSHMANAGER=OFF -DENABLE_PLUGIN_QUICKCOMMANDS=OFF || return 1
+	[ -f _build/bin/konsole ] || { echo "konsole: _build/bin/konsole not built" >&2; return 1; }
+	wl_cmake_install || return 1
+	[ -f "$WL_DEPS/usr/plugins/kf6/parts/libkonsolepart.a" ] || [ -f "$WL_DEPS/usr/lib/qt6/plugins/kf6/parts/libkonsolepart.a" ] ||
+		{ echo "konsole: libkonsolepart.a not installed" >&2; return 1; }
+}
+
+package() {
+	DESTDIR="$pkgdir" ninja -C _build install || return 1
+	# Only the program and its data: no static libraries, headers, KPart
+	# archive (those stay in the staging sysroot for Dolphin).
+	rm -rf "$pkgdir/usr/include" "$pkgdir/usr/lib" "$pkgdir/usr/plugins" || return 1
+	[ -f "$pkgdir/usr/share/applications/org.kde.konsole.desktop" ] || { echo "konsole: desktop file missing" >&2; return 1; }
+	[ "${WL_KEEP_NAMES:-0}" = 1 ] || "$REAL_LLVM/llvm-objcopy" --remove-section=name "$pkgdir/usr/bin/konsole"
+}

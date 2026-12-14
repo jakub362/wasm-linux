@@ -75,7 +75,19 @@ showdesktop_qrc=0
 for root in "$usr/plugins" "$usr/lib/qt6/plugins"; do
 [ -d "$root" ] || continue
 if [ "$root" = "$usr/plugins" ]; then
-	archives=$(cd "$root" && find kf6 plasma -name '*.a' ! -path 'kf6/kiod/*' 2>/dev/null | sort)
+	# Not the applications' plugin namespaces either (plasma 6.8.4.37):
+	# Konsole's KPart (kf6/parts), file manager context menu actions
+	# (kf6/kfileitemaction), KFileMetaData extractors. The shell never
+	# loads them, and konsolepart's references into Konsole's own
+	# libraries broke the plasmashell link once Konsole was built.
+	# Not KRunner's plugins (kf6/krunner, plasma-workspace's services,
+	# locations and shell runners) yet: with them registered plasmashell
+	# stopped early in its startup, before its QML engine existed, in
+	# every local test; without them it started (2026-12-14). So Kickoff's
+	# search still finds nothing.
+	archives=$(cd "$root" && find kf6 plasma -name '*.a' ! -path 'kf6/kiod/*' \
+		! -path 'kf6/parts/*' ! -path 'kf6/kfileitemaction/*' ! -path 'kf6/kfilemetadata/*' \
+		! -path 'kf6/krunner/*' 2>/dev/null | sort)
 else
 	archives=$(cd "$root" && find plasma/applets plasma/wallpapers kf6/kio -name '*.a' 2>/dev/null | sort)
 fi
@@ -431,11 +443,19 @@ import json, os, re, subprocess, sys
 imports, usr, link, cpp, nm, calls = sys.argv[1:7]
 seen, files, registered = set(), [], set()
 imported = set(__import__("re").findall(r"Q_IMPORT_PLUGIN\((\w+)\)", open(cpp).read()))
+# QML modules the shell only imports from configuration pages ("Get New
+# ..." buttons, KCM pages), present since KNewStuff and KCMUtils are built
+# for the KDE apps (plasma 6.8.4.37). Not linked in, like before: nothing
+# the shell shows at startup needs them, and they were never tested in it.
+SKIP_QML = ("org/kde/newstuff", "org/kde/kcmutils")
 for imp in json.load(open(imports)):
     path, plugin = imp.get("path"), imp.get("plugin")
     if not path or not plugin or path in seen:
         continue
     seen.add(path)
+    if any(("/qml/" + m) in path for m in SKIP_QML):
+        print(f"static-link: leaving out QML module {path} (configuration pages only)", file=sys.stderr)
+        continue
     # Plugin archive names collide: org.kde.ksvg and org.kde.plasma.core
     # both build libcorebindingsplugin.a, and both install into usr/lib,
     # so libplasma's overwrote ksvg's and ToolTip.qml failed with plugin

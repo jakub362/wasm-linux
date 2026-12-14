@@ -1,0 +1,20 @@
+# KDE "Get New Stuff" framework (store.kde.org downloads), required by
+# Konsole and Dolphin. Static; built with wl_kde. With Kirigami (its
+# QtQuick dialogs), without Syndication.
+name=knewstuff
+version=6.32.0
+kind=lib
+desc="KDE Get Hot New Stuff framework"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative attica karchive kconfig kcoreaddons ki18n kpackage kwidgetsaddons kirigami"
+source="https://download.kde.org/stable/frameworks/6.32/knewstuff-6.32.0.tar.xz|91ee15856bb831d1f4022fb45c8b29b15be6e9330bbc8447fadeee9d6f16ab27"
+
+build() {
+	# The internal static library knscore_jobs_static is linked into an exported
+	# library; with everything static it has to be installed and exported
+	# too (CMake: "requires target ... that is not in any export set").
+	printf '\ninstall(TARGETS knscore_jobs_static EXPORT KF6NewStuffCoreTargets ${KF_INSTALL_TARGETS_DEFAULT_ARGS})\n' >> CMakeLists.txt || return 1
+	wl_kde || return 1
+	for f in libKF6NewStuffCore.a libKF6NewStuffWidgets.a; do
+		[ -f "$WL_DEPS/usr/lib/$f" ] || { echo "knewstuff: $f not installed" >&2; return 1; }
+	done
+}

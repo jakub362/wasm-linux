@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(qprocesstest CXX)
+find_package(Qt6 REQUIRED COMPONENTS Core)
+add_executable(qprocesstest main.cpp)
+target_link_libraries(qprocesstest Qt6::Core)

@@ -1,0 +1,16 @@
+# KDE notification settings widgets (Konsole's "Configure Notifications").
+# Static; built with wl_kde. Without Qt Multimedia or libcanberra (neither
+# built): no sound preview button. Upstream requires one of the two.
+name=knotifyconfig
+version=6.32.0
+kind=lib
+desc="KDE notification settings widgets"
+makedepends="extra-cmake-modules kf6-host-tools qtbase kcompletion kconfig ki18n kio"
+source="https://download.kde.org/stable/frameworks/6.32/knotifyconfig-6.32.0.tar.xz|708e19857b4ac7ccf82541319d2a3bac30c1b451e79e4b0c71e6f58bc1b5307a"
+
+build() {
+	sed -i 's/find_package(Qt6Multimedia REQUIRED)/find_package(Qt6Multimedia)/' CMakeLists.txt || return 1
+	grep -q 'find_package(Qt6Multimedia)' CMakeLists.txt || { echo "knotifyconfig: Multimedia patch did not apply" >&2; return 1; }
+	wl_kde || return 1
+	[ -f "$WL_DEPS/usr/lib/libKF6NotifyConfig.a" ] || { echo "knotifyconfig: libKF6NotifyConfig.a not installed" >&2; return 1; }
+}

@@ -1,0 +1,15 @@
+# KDE file metadata framework (KFileMetaData), required by Dolphin. Static;
+# built with wl_kde. No extractors (Poppler, TagLib, Exiv2, FFmpeg are not
+# built): the library, property names and user metadata. Extended
+# attributes (REQUIRED on Linux) are in musl's libc, not a libattr.
+name=kfilemetadata
+version=6.32.0
+kind=lib
+desc="KDE file metadata framework (no extractors)"
+makedepends="extra-cmake-modules kf6-host-tools qtbase karchive kcoreaddons kconfig ki18n kcodecs"
+source="https://download.kde.org/stable/frameworks/6.32/kfilemetadata-6.32.0.tar.xz|f74fcb857e52613095d9b264ac6e8ddf0eca326c884e8c83fd536e70b111241a"
+
+build() {
+	wl_kde -DXATTR_INCLUDE_DIRS="$WL_SYSROOT/include" -DXATTR_LIBRARIES=c || return 1
+	[ -f "$WL_DEPS/usr/lib/libKF6FileMetaData.a" ] || { echo "kfilemetadata: libKF6FileMetaData.a not installed" >&2; return 1; }
+}

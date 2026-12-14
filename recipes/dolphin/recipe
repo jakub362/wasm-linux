@@ -1,0 +1,91 @@
+# Dolphin, KDE's file manager. One static program: the KDE frameworks it
+# uses plus its runtime plugins (pkgtools/kde-app-plugins.sh): the KIO file
+# worker, URL filters (location bar), Dolphin's own context menu actions,
+# drop-into-new-folder, and Konsole's terminal part for the terminal panel
+# (F4). Changes for Wasm Linux:
+# - No X11 (upstream assumes it on every Unix).
+# - The terminal panel finds konsolepart through the static plugin registry
+#   (KPluginMetaData::findPluginById), not a plugin file path.
+# - No Baloo search/tagging, KUserFeedback, PackageKit (not built).
+# - No fts(3) in musl: folder item counts without recursive sizes.
+# Other KIO workers (trash, remote, sftp, ...) run as separate programs
+# upstream and are not built here: Trash and network places do not work.
+# Opening files with other programs needs QProcess, which doesn't work yet
+# (no fork(); README, KDE apps).
+name=dolphin
+version=26.12.0
+mode=native
+desc="Dolphin, KDE's file manager"
+depends="fonts-dejavu,breeze-icons"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtsvg qtdeclarative kcmutils knewstuff kcoreaddons ki18n kdbusaddons kbookmarks kconfig kio kparts solid kiconthemes kcompletion ktextwidgets knotifications kcrash kwindowsystem kwidgetsaddons kcodecs kguiaddons kcolorscheme kfilemetadata breeze konsole"
+source="https://download.kde.org/stable/release-service/26.12.0/src/dolphin-26.12.0.tar.xz|9183717f72c2a937fead2a5819b5d6f400c38b1345e73fa389a456d20d586a16"
+
+build() {
+	[ -f "$WL_DEPS/usr/plugins/kf6/parts/libkonsolepart.a" ] || [ -f "$WL_DEPS/usr/lib/qt6/plugins/kf6/parts/libkonsolepart.a" ] ||
+		{ echo "dolphin: Konsole's KPart (libkonsolepart.a) not in the staging sysroot (recipes/konsole)" >&2; return 1; }
+	sh "$WL_HOME/pkgtools/kde-app-plugins.sh" "$PWD/_wl" kf6/urifilters kf6/kio_dnd kf6/parts/libkonsolepart.a || return 1
+	python3 -I - "$PWD" <<'PY' || return 1
+import sys
+src = sys.argv[1]
+def edit(path, pairs):
+    s = open(path).read()
+    for old, new in pairs:
+        assert s.count(old) == 1, f"{path}: no single match for {old!r}"
+        s = s.replace(old, new)
+    open(path, "w").write(s)
+edit("CMakeLists.txt", [
+    ("if (UNIX AND NOT APPLE AND NOT HAIKU)\n    set(HAVE_X11 TRUE)\nendif()",
+     "# Wasm Linux: no X11.\nset(HAVE_X11 FALSE)"),
+])
+# Dolphin's context menu actions (kf6/kfileitemaction) are built in this
+# tree, after the plugin list is generated: link and register them here.
+edit("src/CMakeLists.txt", [
+    ("install(TARGETS dolphin ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})",
+     "include(\"%s/_wl/wl_app_plugins.cmake\")\nwl_app_plugins(dolphin PRIVATE)\n"
+     "target_sources(dolphin PRIVATE \"%s/_wl/wl_itemactions.cpp\")\n"
+     "target_link_libraries(dolphin PRIVATE movetonewfolderitemaction hidefileitemaction setfoldericonitemaction)\n"
+     "install(TARGETS dolphin ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})" % (src, src)),
+])
+edit("src/main.cpp", [
+    ("int main(int argc, char **argv)\n{\n",
+     "extern void wlRegisterAppPlugins(); // Wasm Linux: pkgtools/kde-app-plugins.sh\n"
+     "extern void wlRegisterItemActions(); // Wasm Linux: _wl/wl_itemactions.cpp\n\n"
+     "int main(int argc, char **argv)\n{\n    wlRegisterAppPlugins();\n    wlRegisterItemActions();\n"),
+])
+# musl has no fts(3) (and musl-fts is not built): count folder items with
+# QDir like on Windows/Haiku (no recursive size in the "Size" column).
+w = "src/kitemviews/private/kdirectorycontentscounterworker.cpp"
+t = open(w).read()
+assert t.count("#if defined(Q_OS_WIN) || defined(Q_OS_HAIKU)") == 2 and t.count("#if !defined(Q_OS_WIN) && !defined(Q_OS_HAIKU)") == 1, w
+t = t.replace("#if defined(Q_OS_WIN) || defined(Q_OS_HAIKU)", "#if 1 // Wasm Linux: no fts")
+t = t.replace("#if !defined(Q_OS_WIN) && !defined(Q_OS_HAIKU)", "#if 0 // Wasm Linux: no fts")
+open(w, "w").write(t)
+edit("src/panels/terminal/terminalpanel.cpp", [
+    ('KPluginFactory::loadFactory(KPluginMetaData(QStringLiteral("kf6/parts/konsolepart"))).plugin',
+     'KPluginFactory::loadFactory(KPluginMetaData::findPluginById(QStringLiteral("kf6/parts"), QStringLiteral("konsolepart"))).plugin'),
+])
+open(src + "/_wl/wl_itemactions.cpp", "w").write("""// Wasm Linux: Dolphin's kf6/kfileitemaction plugins, built in this tree.
+#include <QString>
+#include <QtPlugin>
+extern void kRegisterStaticPluginFunction(const QString &, const QString &, QStaticPlugin);
+""" + "".join("extern const QStaticPlugin qt_static_plugin_%s_factory();\n" % n for n in
+              ("movetonewfolderitemaction", "hidefileitemaction", "setfoldericonitemaction")) + """
+void wlRegisterItemActions()
+{
+""" + "".join('    kRegisterStaticPluginFunction(QStringLiteral("%s"), QStringLiteral("kf6/kfileitemaction"), qt_static_plugin_%s_factory());\n' % (n, n) for n in
+              ("movetonewfolderitemaction", "hidefileitemaction", "setfoldericonitemaction")) + "}\n")
+PY
+	grep -q "set(HAVE_X11 FALSE)" CMakeLists.txt || return 1
+	wl_kde_build || return 1
+	[ -f _build/bin/dolphin ] || { echo "dolphin: _build/bin/dolphin not built" >&2; return 1; }
+}
+
+package() {
+	DESTDIR="$pkgdir" ninja -C _build install || return 1
+	rm -rf "$pkgdir/usr/include" "$pkgdir/usr/lib" "$pkgdir/usr/plugins" || return 1
+	[ -f "$pkgdir/usr/share/applications/org.kde.dolphin.desktop" ] || { echo "dolphin: desktop file missing" >&2; return 1; }
+	for b in "$pkgdir"/usr/bin/*; do
+		[ "$(od -A n -t x1 -N 4 "$b" | tr -d ' \n')" = 0061736d ] || continue
+		[ "${WL_KEEP_NAMES:-0}" = 1 ] || "$REAL_LLVM/llvm-objcopy" --remove-section=name "$b"
+	done
+}

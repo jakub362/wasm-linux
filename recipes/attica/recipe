@@ -1,0 +1,13 @@
+# Open Collaboration Services client (Attica): the store.kde.org backend
+# of KNewStuff ("Get New ..." dialogs). Static; built with wl_kde.
+name=attica
+version=6.32.0
+kind=lib
+desc="Open Collaboration Services client library"
+makedepends="extra-cmake-modules kf6-host-tools qtbase"
+source="https://download.kde.org/stable/frameworks/6.32/attica-6.32.0.tar.xz|4f2b525649c6a23924bdf2647e9cd6c591285d33d8d4f01db45b37622e3b839b"
+
+build() {
+	wl_kde || return 1
+	[ -f "$WL_DEPS/usr/lib/libKF6Attica.a" ] || { echo "attica: libKF6Attica.a not installed" >&2; return 1; }
+}

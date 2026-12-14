@@ -1,0 +1,13 @@
+# KDE text editing widgets (KTextEdit, find/replace dialogs). Static;
+# built with wl_kde. No text-to-speech (Qt TextToSpeech is not built).
+name=ktextwidgets
+version=6.32.0
+kind=lib
+desc="KDE text editing widgets"
+makedepends="extra-cmake-modules kf6-host-tools qtbase sonnet kcompletion kconfig kconfigwidgets ki18n kwidgetsaddons kcolorscheme"
+source="https://download.kde.org/stable/frameworks/6.32/ktextwidgets-6.32.0.tar.xz|7d8bf911d600bd695d2c9a9bdd0ff26e40092195aa18926adf89aef46a330e84"
+
+build() {
+	wl_kde -DWITH_TEXT_TO_SPEECH=OFF || return 1
+	[ -f "$WL_DEPS/usr/lib/libKF6TextWidgets.a" ] || { echo "ktextwidgets: libKF6TextWidgets.a not installed" >&2; return 1; }
+}

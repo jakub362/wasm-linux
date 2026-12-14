@@ -1,0 +1,29 @@
+# KDE spell checking framework (Sonnet), for KTextWidgets. Static; built
+# with wl_kde. No spell checker backends (Hunspell/Aspell are not built)
+# and no trigram data (its generator is a build-machine tool that is not
+# built either), so spell checking and language guessing are off; the
+# API and widgets work.
+name=sonnet
+version=6.32.0
+kind=lib
+desc="KDE spell checking framework (no backends)"
+makedepends="extra-cmake-modules kf6-host-tools qtbase"
+source="https://download.kde.org/stable/frameworks/6.32/sonnet-6.32.0.tar.xz|cae2686b18f41bde6494f353e1dccc5f045e9748b63175a9ff539b3bc93466f1"
+
+build() {
+	# QStringView's operator<=> is only declared when the C++ library has
+	# three-way comparison support (Qt's own check), which this libc++
+	# build does not advertise; compare() gives the same ordering.
+	python3 -I - <<'PY' || return 1
+p = "src/core/trigram_p.h"
+s = open(p).read()
+old = "return QStringView(trigram) <=> QStringView(other.trigram);"
+assert s.count(old) == 1, old
+s = s.replace(old, "return QStringView(trigram).compare(QStringView(other.trigram)) <=> 0;")
+open(p, "w").write(s)
+PY
+	wl_kde -DSONNET_NO_BACKENDS=ON -DSONNET_USE_QML=OFF || return 1
+	for f in libKF6SonnetCore.a libKF6SonnetUi.a; do
+		[ -f "$WL_DEPS/usr/lib/$f" ] || { echo "sonnet: $f not installed" >&2; return 1; }
+	done
+}
