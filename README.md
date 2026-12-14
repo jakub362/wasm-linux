@@ -505,7 +505,8 @@ Steam (at least its game menu) and Minecraft. Order, with what each needs:
 
 7b. JIT base, `dlopen` and threads (done): `wl_module_load`/`dlopen` load generated or PIC Wasm modules into a
     running program, every thread gets the same function table (docs/JIT.md; tests `jittest`, `dltest`).
-    Next: x86 to Wasm translation in Blink.
+    Blink has a path JIT (patches/blink/0004, about 2x on integer code; `x86bench`); next: inline translation of
+    common instructions.
 8. MMU phase 4: a real `fork()` without exec (Asyncify for programs that need it, `/proc/PID/mem`,
    `process_vm_readv`). Needed by Firefox's helper processes, Steam and many shell tools.
 9. Shared libraries: `dlopen` and a dynamic linker for Wasm (plugins, Java's native libraries, Firefox).

@@ -57,3 +57,18 @@ a thread started after `dlopen`).
 1. Blink (x86-64 emulator): translate hot x86 basic blocks to Wasm functions instead of interpreting.
 2. Everything that needs `dlopen`: Qt/KDE plugins (instead of linking them statically), Java's native
    libraries, Firefox, LibreOffice's UNO components.
+
+## Blink's path JIT (patches/blink/0004)
+
+Blink's own JIT emits x86-64/aarch64 machine code, so it is off here. The Wasm patch (`blink/wasmjit.c`)
+records hot straight-line runs of guest instructions (an instruction reached 16 times starts a path; a
+branch, a privileged or serializing instruction, a page boundary or 48 instructions end it) and turns each
+into a Wasm function loaded with `WL_MODULE_LOCAL`. The function does for each instruction what the
+interpreter does (advance `ip`, set `oplen`, call the instruction's C implementation through the table,
+commit a page-overlap stash), minus decoding, opcode lookup and the dispatch loop. Faults work as before
+(ip and oplen are exact); anything that invalidates Blink's instruction cache (mprotect, munmap, ...) flushes
+the paths. `BLINK_WASMJIT=0` turns it off, `BLINK_WASMJIT_STATS=1` prints what it did at exit.
+
+Measured (`x86bench`: integer loop, sieve, fib): 1450 ms without, 710 ms with, same results (about 2x).
+The next step would be translating the common instructions inline (register moves, ALU with lazy flags,
+compare-and-branch) instead of calling them, and chaining paths without returning to the dispatch loop.

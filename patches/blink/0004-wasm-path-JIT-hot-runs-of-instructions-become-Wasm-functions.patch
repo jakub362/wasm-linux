@@ -1,0 +1,371 @@
+diff --git a/blink/machine.c b/blink/machine.c
+index 373264c..f3cabd8 100644
+--- a/blink/machine.c
++++ b/blink/machine.c
+@@ -54,6 +54,7 @@
+ #include "blink/time.h"
+ #include "blink/util.h"
+ #include "blink/x86.h"
++#include "blink/wasmjit.h"
+ #include "blink/xlat.h"
+ 
+ _Thread_local siginfo_t g_siginfo;
+@@ -2095,6 +2096,9 @@ static bool CanJit(struct Machine *m) {
+ }
+ 
+ void JitlessDispatch(P) {
++#ifdef WASMJIT
++  if (WjRun(m)) return;
++#endif
+   ASM_LOGF("decoding [%s] at address %" PRIx64, DescribeOp(m, GetPc(m)),
+            GetPc(m));
+   COSTLY_STATISTIC(++instructions_dispatched);
+@@ -2104,6 +2108,9 @@ void JitlessDispatch(P) {
+   uimm0 = m->xedd->op.uimm0;
+   m->oplen = Oplength(rde);
+   m->ip += Oplength(rde);
++#ifdef WASMJIT
++  WjRecord(m, GetOp(Mopcode(rde)), rde, disp, uimm0);
++#endif
+   GetOp(Mopcode(rde))(A);
+   if (m->stashaddr) CommitStash(m);
+   m->oplen = 0;
+@@ -2263,6 +2270,9 @@ void Blink(struct Machine *m) {
+     m->insyscall = false;
+     CollectPageLocks(m);
+     CollectGarbage(m, 0);
++#ifdef WASMJIT
++    WjAbort();
++#endif
+     if (IsMakingPath(m)) {
+       AbandonPath(m);
+     }
+diff --git a/blink/reset.c b/blink/reset.c
+index 749c565..be7b864 100644
+--- a/blink/reset.c
++++ b/blink/reset.c
+@@ -22,6 +22,7 @@
+ #include "blink/flags.h"
+ #include "blink/machine.h"
+ #include "blink/stats.h"
++#include "blink/wasmjit.h"
+ 
+ #define LDBL 3
+ #define RINT 0
+@@ -106,6 +107,9 @@ void ResetTlb(struct Machine *m) {
+ }
+ 
+ void ResetInstructionCache(struct Machine *m) {
++#ifdef WASMJIT
++  WjFlush();
++#endif
+   STATISTIC(++icache_resets);
+   memset(m->opcache->icache, 0, sizeof(m->opcache->icache));
+   m->opcache->codevirt = 0;
+diff --git a/blink/wasmjit.c b/blink/wasmjit.c
+new file mode 100644
+index 0000000..fe0d472
+--- /dev/null
++++ b/blink/wasmjit.c
+@@ -0,0 +1,278 @@
++// Path JIT for the Wasm host (Wasm Linux). Blink's own JIT emits x86-64/aarch64 machine code; here a hot run of
++// guest instructions becomes a Wasm module with one function, loaded with wl_module_load() (docs/JIT.md in
++// the wasm-linux repository). For each instruction the function does what JitlessDispatch does: advance ip,
++// set oplen, call the instruction's C implementation (through the function table), commit a page-overlap
++// stash. What it saves is the decoding, the opcode lookup and the trip through the dispatch loop.
++#include "blink/wasmjit.h"
++
++#ifdef WASMJIT
++
++#include <stddef.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "blink/assert.h"
++#include "blink/machine.h"
++#include "blink/rde.h"
++#include "wlmod.h"
++
++#define HOT 16          // times an instruction is reached before a path is made from it
++#define MAXOPS 48       // instructions in a path
++#define SLOTS 8192      // paths (direct mapped by guest address)
++#define MAXPATHS 20000  // paths ever made (each takes a function table entry)
++
++struct Slot {
++  u64 pc;
++  void (*fn)(struct Machine *);
++  u32 heat;
++  u16 nops;
++  bool failed;
++};
++
++struct Op {
++  nexgen32e_f func;
++  u64 rde;
++  i64 disp;
++  u64 uimm0;
++  u8 oplen;
++};
++
++static struct Slot g_slots[SLOTS];
++static struct {
++  bool on;
++  u64 start, next;
++  int n;
++  struct Op ops[MAXOPS];
++} rec;
++static int g_paths;
++static int g_enabled = -1;
++static unsigned long g_runs, g_ops_run, g_failed;
++
++static void PrintStats(void) {
++  fprintf(stderr, "wasmjit: %d paths, %lu runs, %lu instructions run in paths, %lu failed\n", g_paths, g_runs,
++          g_ops_run, g_failed);
++}
++
++static bool Enabled(void) {
++  if (g_enabled < 0) {
++    const char *e = getenv("BLINK_WASMJIT");
++    g_enabled = !(e && *e == '0');
++    if (getenv("BLINK_WASMJIT_STATS")) atexit(PrintStats);
++  }
++  return g_enabled;
++}
++
++struct Buf {
++  u8 *p;
++  int n;
++};
++
++static void B(struct Buf *x, int v) { x->p[x->n++] = (u8)v; }
++static void Uleb(struct Buf *x, u64 v) {
++  do {
++    u8 c = v & 0x7f;
++    v >>= 7;
++    B(x, v ? c | 0x80 : c);
++  } while (v);
++}
++static void Sleb(struct Buf *x, i64 v) {
++  for (;;) {
++    u8 c = v & 0x7f;
++    v >>= 7;
++    if ((v == 0 && !(c & 0x40)) || (v == -1 && (c & 0x40))) {
++      B(x, c);
++      return;
++    }
++    B(x, c | 0x80);
++  }
++}
++static void Bytes(struct Buf *x, const void *s, int n) {
++  memcpy(x->p + x->n, s, n);
++  x->n += n;
++}
++static void Section(struct Buf *x, int id, const struct Buf *body) {
++  B(x, id);
++  Uleb(x, body->n);
++  Bytes(x, body->p, body->n);
++}
++static void Name(struct Buf *x, const char *s) {
++  Uleb(x, strlen(s));
++  Bytes(x, s, strlen(s));
++}
++
++static u8 g_out[MAXOPS * 90 + 512], g_body[MAXOPS * 90 + 64], g_tmp[MAXOPS * 90 + 64];
++
++static void MemArg(struct Buf *c, size_t off) {
++  B(c, 0);  // alignment hint 2^0
++  Uleb(c, off);
++}
++
++static void *Compile(void) {
++  int id, i;
++  struct Buf out = {g_out, 0}, c = {g_body, 0}, s = {g_tmp, 0};
++  B(&c, 0);  // no locals
++  for (i = 0; i < rec.n; i++) {
++    struct Op *o = &rec.ops[i];
++    // m->ip += oplen
++    B(&c, 0x20), B(&c, 0);
++    B(&c, 0x20), B(&c, 0);
++    B(&c, 0x29), MemArg(&c, offsetof(struct Machine, ip));  // i64.load
++    B(&c, 0x42), Sleb(&c, o->oplen);                         // i64.const
++    B(&c, 0x7c);                                             // i64.add
++    B(&c, 0x37), MemArg(&c, offsetof(struct Machine, ip));   // i64.store
++    // m->oplen = oplen
++    B(&c, 0x20), B(&c, 0);
++    B(&c, 0x41), Sleb(&c, o->oplen);
++    B(&c, 0x3a), MemArg(&c, offsetof(struct Machine, oplen));  // i32.store8
++    // func(m, rde, disp, uimm0)
++    B(&c, 0x20), B(&c, 0);
++    B(&c, 0x42), Sleb(&c, (i64)o->rde);
++    B(&c, 0x42), Sleb(&c, o->disp);
++    B(&c, 0x42), Sleb(&c, (i64)o->uimm0);
++    B(&c, 0x41), Sleb(&c, (i32)(uintptr_t)o->func);
++    B(&c, 0x11), Uleb(&c, 1), Uleb(&c, 0);  // call_indirect type 1, table 0
++    // if (m->stashaddr) CommitStash(m)
++    B(&c, 0x20), B(&c, 0);
++    B(&c, 0x29), MemArg(&c, offsetof(struct Machine, stashaddr));
++    B(&c, 0x50);  // i64.eqz
++    B(&c, 0x45);  // i32.eqz
++    B(&c, 0x04), B(&c, 0x40);  // if
++    B(&c, 0x20), B(&c, 0);
++    B(&c, 0x41), Sleb(&c, (i32)(uintptr_t)CommitStash);
++    B(&c, 0x11), Uleb(&c, 0), Uleb(&c, 0);  // call_indirect type 0
++    B(&c, 0x0b);                            // end
++    // m->oplen = 0
++    B(&c, 0x20), B(&c, 0);
++    B(&c, 0x41), Sleb(&c, 0);
++    B(&c, 0x3a), MemArg(&c, offsetof(struct Machine, oplen));
++  }
++  B(&c, 0x0b);  // end of the function
++
++  Bytes(&out, "\0asm\1\0\0\0", 8);
++  {  // types: 0 (i32) -> (), 1 (i32, i64, i64, i64) -> ()
++    static const u8 t[] = {2, 0x60, 1, 0x7f, 0, 0x60, 4, 0x7f, 0x7e, 0x7e, 0x7e, 0};
++    struct Buf x = {(u8 *)t, sizeof(t)};
++    Section(&out, 1, &x);
++  }
++  {  // imports: env.memory (shared, 1..65536 pages) and env.__indirect_function_table
++    B(&s, 2);
++    Name(&s, "env"), Name(&s, "memory");
++    B(&s, 2), B(&s, 3), Uleb(&s, 1), Uleb(&s, 65536);
++    Name(&s, "env"), Name(&s, "__indirect_function_table");
++    B(&s, 1), B(&s, 0x70), B(&s, 0), Uleb(&s, 0);
++    Section(&out, 2, &s);
++  }
++  {
++    static const u8 f[] = {1, 0};
++    struct Buf x = {(u8 *)f, sizeof(f)};
++    Section(&out, 3, &x);
++  }
++  {
++    static const u8 e[] = {1, 1, 'b', 0, 0};
++    struct Buf x = {(u8 *)e, sizeof(e)};
++    Section(&out, 7, &x);
++  }
++  {  // code: one function
++    struct Buf x = {g_tmp, 0};
++    B(&x, 1);
++    Uleb(&x, c.n);
++    Bytes(&x, c.p, c.n);
++    Section(&out, 10, &x);
++  }
++  if (wl_module_load(out.p, out.n, WL_MODULE_LOCAL, &id)) return 0;
++  return wl_module_sym(id, "b");
++}
++
++static struct Slot *SlotOf(u64 pc) {
++  return &g_slots[(pc ^ pc >> 13) & (SLOTS - 1)];
++}
++
++void WjFlush(void) {
++  memset(g_slots, 0, sizeof(g_slots));
++  rec.on = false;
++}
++
++void WjAbort(void) { rec.on = false; }
++
++static void Finish(void) {
++  struct Slot *s = SlotOf(rec.start);
++  rec.on = false;
++  if (rec.n < 2 || g_paths >= MAXPATHS) {
++    s->failed = true;  // not worth a function
++    return;
++  }
++  s->fn = (void (*)(struct Machine *))Compile();
++  if (s->fn) {
++    s->nops = rec.n;
++    ++g_paths;
++  } else {
++    s->failed = true;
++    ++g_failed;
++  }
++}
++
++bool WjRun(struct Machine *m) {
++  struct Slot *s;
++  u64 pc;
++  if (rec.on || !Enabled()) return false;
++  if (atomic_load_explicit(&m->opcache->invalidated, memory_order_acquire)) {
++    WjFlush();
++    return false;
++  }
++  pc = GetPc(m);
++  s = SlotOf(pc);
++  if (s->pc == pc && s->fn) {
++    ++g_runs;
++    g_ops_run += s->nops;
++    s->fn(m);
++    return true;
++  }
++  return false;
++}
++
++bool WjRecord(struct Machine *m, nexgen32e_f func, u64 rde, i64 disp, u64 uimm0) {
++  u64 pc = GetPc(m) - Oplength(rde);  // (ip was advanced already)
++  int cls;
++  struct Slot *s;
++  if (!Enabled()) return false;
++  if (!rec.on) {
++    s = SlotOf(pc);
++    if (s->pc != pc) {
++      s->pc = pc;
++      s->fn = 0;
++      s->heat = 0;
++      s->failed = false;
++    }
++    if (s->fn || s->failed || ++s->heat < HOT) return false;
++    rec.on = true;
++    rec.start = rec.next = pc;
++    rec.n = 0;
++  } else if (pc != rec.next) {  // something moved ip (a signal)
++    rec.on = false;
++    return false;
++  }
++  cls = ClassifyOp(rde);
++  if (cls == kOpPrecious || cls == kOpSerializing || rec.n == MAXOPS ||
++      ((pc & -4096) != (rec.start & -4096)) || ((pc + Oplength(rde) - 1) & -4096) != (rec.start & -4096) ||
++      Mopcode(rde) == 0x037 || Mopcode(rde) == 0x03F || Mopcode(rde) == 0x0D4 || Mopcode(rde) == 0x0D5) {
++    Finish();  // the instruction (and AAA/AAS/AAM/AAD, which look at the decoded form) stays interpreted
++    return false;
++  }
++  rec.ops[rec.n].func = func;
++  rec.ops[rec.n].rde = rde;
++  rec.ops[rec.n].disp = disp;
++  rec.ops[rec.n].uimm0 = uimm0;
++  rec.ops[rec.n].oplen = Oplength(rde);
++  rec.n++;
++  rec.next = pc + Oplength(rde);
++  if (cls == kOpBranching) {
++    Finish();  // the branch is the last one in the path
++    return false;
++  }
++  return false;
++}
++
++void WjEnd(struct Machine *m) { (void)m; }
++
++#endif
+diff --git a/blink/wasmjit.h b/blink/wasmjit.h
+new file mode 100644
+index 0000000..be29e64
+--- /dev/null
++++ b/blink/wasmjit.h
+@@ -0,0 +1,17 @@
++#ifndef BLINK_WASMJIT_H_
++#define BLINK_WASMJIT_H_
++#include "blink/machine.h"
++
++#ifdef __wasm__
++#define WASMJIT 1
++// A path JIT for the Wasm host: hot straight-line runs of guest instructions are turned into one Wasm
++// function that calls the instruction implementations in a row (no decoding, no dispatch loop).
++bool WjRun(struct Machine *);
++// Called with the decoded instruction just before it is executed. Returns whether WjEnd must follow.
++bool WjRecord(struct Machine *, nexgen32e_f, u64, i64, u64);
++void WjEnd(struct Machine *);
++void WjAbort(void);
++void WjFlush(void);
++#endif
++
++#endif /* BLINK_WASMJIT_H_ */

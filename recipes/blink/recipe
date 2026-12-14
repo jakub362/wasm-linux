@@ -1,7 +1,7 @@
 name=blink
-version=1.1.1-git
+version=1.2.0-git
 mode=native
-desc="x86-64 Linux emulator (Blink): runs x86-64 apps, mode 2"
+desc="x86-64 Linux emulator (Blink) with a path JIT to Wasm (docs/JIT.md): runs x86-64 apps, mode 2"
 depends=""
 # Pinned: upstream HEAD broke the Wasm build (blink/syscall.o, CI #21+)
 # and patches/blink no longer applies; this is the last commit both fit.
