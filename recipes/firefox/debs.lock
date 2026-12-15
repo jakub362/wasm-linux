@@ -5,8 +5,9 @@ libasound2t64 1.2.14-1+deb13u1 pool/main/a/alsa-lib/libasound2t64_1.2.14-1+deb13
 libatomic1 14.2.0-19 pool/main/g/gcc-14/libatomic1_14.2.0-19_amd64.deb 212b399aae2f7299203d261a57e49372e09565a9a5ea971905f94a3960366c05 9308
 libffi8 3.4.8-2 pool/main/libf/libffi/libffi8_3.4.8-2_amd64.deb 0ebdc340de33333639c3c63874cd4b15ac2e83dfa1ef3053b7eefaf4919f4f68 24144
 libblkid1 2.41.5-0+deb13u1 pool/main/u/util-linux/libblkid1_2.41.5-0+deb13u1_amd64.deb 81535f3c2c0efc732965907c8749103a0a26377c761622c9ce39b4c92dcde52f 171612
-libmount1 2.41.5-0+deb13u1 pool/main/u/util-linux/libmount1_2.41.5-0+deb13u1_amd64.deb 6d00f45f2e80e078e906e3eedecd3ba6913e39fef49bff361ee583f17f00ec05 210408
 libpcre2-8-0 10.46-1~deb13u3 pool/main/p/pcre2/libpcre2-8-0_10.46-1~deb13u3_amd64.deb e226f661d918f04daf38cdbc4806b7ed7d6ef95c7eb0ade692fc350e31970040 299148
+libselinux1 3.8.1-1 pool/main/libs/libselinux/libselinux1_3.8.1-1_amd64.deb 68bb8d32bd8d6d7d2f5952a169db03d1484b46ae1e52abccdec42a19dccea5d5 84680
+libmount1 2.41.5-0+deb13u1 pool/main/u/util-linux/libmount1_2.41.5-0+deb13u1_amd64.deb 6d00f45f2e80e078e906e3eedecd3ba6913e39fef49bff361ee583f17f00ec05 210408
 zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1 pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb 8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb 88720
 libglib2.0-0t64 2.84.4-3~deb13u5 pool/main/g/glib2.0/libglib2.0-0t64_2.84.4-3~deb13u5_amd64.deb e2baf92c57d1db1753e5781a61450d9a01e7833c7bd2dfe87776a6811c11ecc2 1521120
 at-spi2-common 2.56.2-1+deb13u2 pool/main/a/at-spi2-core/at-spi2-common_2.56.2-1+deb13u2_all.deb a2a7b53c9925ec33a471d56dd60f5effe35cece109ec4296cc8d98a1250213b4 170748

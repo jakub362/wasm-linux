@@ -1,5 +1,5 @@
 name=blink
-version=1.6.0-git
+version=1.7.0-git
 mode=native
 desc="x86-64 Linux emulator (Blink) with a path JIT to Wasm (docs/JIT.md): runs x86-64 apps, mode 2"
 depends=""
@@ -15,18 +15,18 @@ build() {
 	for p in "$recipedir"/../../patches/blink/*.patch; do
 		patch -p1 -s < "$p"
 	done
-	CC=gcc MODE=rel ./configure --disable-jit --disable-threads --disable-fork \
-		--disable-sockets --disable-metal --disable-ancillary --disable-overlays
+	CC=gcc MODE=rel ./configure --disable-jit \
+		--disable-metal --disable-ancillary --disable-overlays
 	sed -i \
 		-e "s|^CC = .*|CC = $CC|" \
 		-e "s|^AR = .*|AR = $AR|" \
-		-e "s|^CFLAGS = .*|CFLAGS = -fno-common -O2 -Wno-strict-aliasing|" \
+		-e "s|^CFLAGS = .*|CFLAGS = -fno-common -O2 -pthread -Wno-strict-aliasing|" \
 		-e "s|^UOPFLAGS = .*|UOPFLAGS = -fno-stack-protector -O2|" \
 		-e "s|^LDFLAGS = .*|LDFLAGS = |" \
-		-e "s|^LDLIBS = .*|LDLIBS = -lm|" \
+		-e "s|^LDLIBS = .*|LDLIBS = -lm -pthread|" \
 		-e "s|^ZLIB = .*|ZLIB = o/rel/third_party/libz/zlib.a|" \
 		config.mk
-	make MODE=rel -j"$WL_JOBS" o/rel/blink/blink
+	WL_FORK=1 make MODE=rel -j"$WL_JOBS" o/rel/blink/blink
 }
 
 package() {

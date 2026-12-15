@@ -62,12 +62,37 @@ index 749c565..be7b864 100644
    STATISTIC(++icache_resets);
    memset(m->opcache->icache, 0, sizeof(m->opcache->icache));
    m->opcache->codevirt = 0;
+diff --git a/blink/syscall.c b/blink/syscall.c
+index 0c21e43..925e220 100644
+--- a/blink/syscall.c
++++ b/blink/syscall.c
+@@ -3313,6 +3313,20 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 path,
+   // implementations (e.g. Musl) consider it to be posixly incorrect.
+   if (bufsiz <= 0) return einval();
+   if (!(buf = (char *)AddToFreeList(m, malloc(bufsiz)))) return -1;
++  {  // /proc/self/exe is the emulated program, not blink itself (Firefox finds its libraries through it)
++    const char *p = LoadStr(m, path);
++    char self[32], rp[PATH_MAX];
++    if (p && m->system->elf.prog) {
++      snprintf(self, sizeof(self), "/proc/%d/exe", (int)getpid());
++      if ((!strcmp(p, "/proc/self/exe") || !strcmp(p, self)) &&
++          realpath(m->system->elf.prog, rp)) {
++        size_t n = strlen(rp);
++        if (n > (size_t)bufsiz) n = bufsiz;
++        if (CopyToUserWrite(m, bufaddr, rp, n) == -1) return -1;
++        return n;
++      }
++    }
++  }
+   if ((rc = VfsReadlink(GetDirFildes(dirfd), LoadStr(m, path), buf, bufsiz)) !=
+       -1) {
+     if (CopyToUserWrite(m, bufaddr, buf, rc) == -1) rc = -1;
 diff --git a/blink/wasmjit.c b/blink/wasmjit.c
 new file mode 100644
-index 0000000..1f9eee5
+index 0000000..f51b119
 --- /dev/null
 +++ b/blink/wasmjit.c
-@@ -0,0 +1,855 @@
+@@ -0,0 +1,877 @@
 +// Path JIT for the Wasm host (Wasm Linux). Blink's own JIT emits x86-64/aarch64 machine code; here a hot run of
 +// guest instructions becomes a Wasm module with one function, loaded with wl_module_load() (docs/JIT.md in
 +// the wasm-linux repository). For each instruction the function does what JitlessDispatch does: advance ip,
@@ -77,6 +102,7 @@ index 0000000..1f9eee5
 +
 +#ifdef WASMJIT
 +
++#include <stdatomic.h>
 +#include <stddef.h>
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -111,8 +137,8 @@ index 0000000..1f9eee5
 +  u8 oplen;
 +};
 +
-+static struct Slot g_slots[SLOTS];
-+static struct {
++static _Thread_local struct Slot *g_slots;  // per thread: a compiled function lives in the table of the Wasm instance that made it
++static _Thread_local struct {
 +  bool on;
 +  u64 start, next;
 +  int n;
@@ -830,12 +856,18 @@ index 0000000..1f9eee5
 +  return wl_module_sym(id, "b");
 +}
 +
++static atomic_flag g_lock = ATOMIC_FLAG_INIT;  // slots, scratch buffers and Compile() are shared by all threads
++#define LOCK() while (atomic_flag_test_and_set_explicit(&g_lock, memory_order_acquire)) {}
++#define UNLOCK() atomic_flag_clear_explicit(&g_lock, memory_order_release)
++
 +static struct Slot *SlotOf(u64 pc) {
 +  return &g_slots[(pc ^ pc >> 13) & (SLOTS - 1)];
 +}
 +
 +void WjFlush(void) {
-+  memset(g_slots, 0, sizeof(g_slots));
++  LOCK();
++  if (g_slots) memset(g_slots, 0, sizeof(struct Slot) * SLOTS);
++  UNLOCK();
 +  rec.on = false;
 +}
 +
@@ -866,22 +898,37 @@ index 0000000..1f9eee5
 +    WjFlush();
 +    return false;
 +  }
++  if (!g_slots) return false;
 +  pc = GetPc(m);
 +  s = SlotOf(pc);
++  LOCK();
 +  if (s->pc == pc && s->fn) {
++    void (*fn)(struct Machine *) = s->fn;
 +    ++g_runs;
 +    g_ops_run += s->nops;
-+    s->fn(m);
++    UNLOCK();
++    fn(m);
 +    return true;
 +  }
++  UNLOCK();
 +  return false;
 +}
 +
++static bool WjRecord1(struct Machine *m, nexgen32e_f func, u64 rde, i64 disp, u64 uimm0);
 +bool WjRecord(struct Machine *m, nexgen32e_f func, u64 rde, i64 disp, u64 uimm0) {
++  bool r;
++  LOCK();
++  r = WjRecord1(m, func, rde, disp, uimm0);
++  UNLOCK();
++  return r;
++}
++
++static bool WjRecord1(struct Machine *m, nexgen32e_f func, u64 rde, i64 disp, u64 uimm0) {
 +  u64 pc = GetPc(m) - Oplength(rde);  // (ip was advanced already)
 +  int cls;
 +  struct Slot *s;
 +  if (!Enabled()) return false;
++  if (!g_slots && !(g_slots = (struct Slot *)calloc(SLOTS, sizeof(struct Slot)))) return false;
 +  if (!rec.on) {
 +    s = SlotOf(pc);
 +    if (s->pc != pc) {
