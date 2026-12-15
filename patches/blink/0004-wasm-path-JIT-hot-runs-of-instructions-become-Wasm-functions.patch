@@ -117,10 +117,10 @@ index 0c21e43..ed21a45 100644
      if (CopyToUserWrite(m, bufaddr, buf, rc) == -1) rc = -1;
 diff --git a/blink/wasmjit.c b/blink/wasmjit.c
 new file mode 100644
-index 0000000..f51b119
+index 0000000..1d53468
 --- /dev/null
 +++ b/blink/wasmjit.c
-@@ -0,0 +1,877 @@
+@@ -0,0 +1,889 @@
 +// Path JIT for the Wasm host (Wasm Linux). Blink's own JIT emits x86-64/aarch64 machine code; here a hot run of
 +// guest instructions becomes a Wasm module with one function, loaded with wl_module_load() (docs/JIT.md in
 +// the wasm-linux repository). For each instruction the function does what JitlessDispatch does: advance ip,
@@ -657,6 +657,18 @@ index 0000000..f51b119
 +    if (sg) B(c, w16 ? 0xc3 : 0xc2), Mask(c, bits);  // i64.extend16_s / extend8_s
 +    else I64(c, w16 ? 0xffff : 0xff), B(c, 0x83);
 +    LSet(c, LZ), StoreRegFrom(c, reg, LZ);
++    *pending += o->oplen;
++    return true;
++  }
++  if (opc >= 0x140 && opc <= 0x14f && ll >= 2 && IsModrmRegister(rde)) {  // cmovcc Gv,Ev (32-bit zero-extends even when false)
++    LoadReg(c, rm, bits), LoadReg(c, reg, bits), Cond(c, opc & 15), B(c, 0x1b);
++    LSet(c, LZ), StoreRegFrom(c, reg, LZ);
++    *pending += o->oplen;
++    return true;
++  }
++  if (opc >= 0x190 && opc <= 0x19f && IsModrmRegister(rde) && (Rex(rde) || rm < 4)) {  // setcc Eb
++    LoadReg(c, rm, 64), I64(c, -256), B(c, 0x83), Cond(c, opc & 15), B(c, 0xad), B(c, 0x84);  // (r & ~0xff) | cond
++    LSet(c, LZ), StoreRegFrom(c, rm, LZ);
 +    *pending += o->oplen;
 +    return true;
 +  }

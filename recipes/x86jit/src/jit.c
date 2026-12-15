@@ -514,6 +514,51 @@ static void check_stack(void)
 }
 #define RUNM(N) N()
 
+
+/* ---- cmovcc / setcc on registers: flags from cmp a,b, expected value computed in C ---- */
+static int cc_true(int cc, u64 a, u64 b)
+{
+	u64 d = a - b;
+	int cf = a < b, zf = d == 0, sf = (int)(d >> 63), of = (int)(((a ^ b) & (a ^ d)) >> 63), pf = par(d);
+	int r;
+	switch (cc >> 1) {
+	case 0: r = of; break;
+	case 1: r = cf; break;
+	case 2: r = zf; break;
+	case 3: r = cf | zf; break;
+	case 4: r = sf; break;
+	case 5: r = pf; break;
+	case 6: r = sf != of; break;
+	default: r = zf | (sf != of); break;
+	}
+	return (cc & 1) ? !r : r;
+}
+#define CMOVT(NAME, CC, IDX)                                                                                   \
+static void NAME(void)                                                                                         \
+{                                                                                                              \
+	for (unsigned i = 0; i < NV; i++)                                                                      \
+	for (unsigned j = 0; j < NV; j++) {                                                                    \
+		u64 a = vals[i], b = vals[j], g64, g32, gs, e64, e32, es;                                      \
+		asm volatile("mov $0x1122334455667788,%%rax\n\t mov $0xa5a5a5a5c3c3c3c3,%%rdx\n\t"            \
+			     "mov $0xdeadbeefcafe0f00,%%r8\n\t cmp %3,%2\n\t cmov" CC " %%rdx,%%rax\n\t"       \
+			     "mov %%rax,%0\n\t mov $0x1122334455667788,%%rax\n\t cmp %3,%2\n\t"                \
+			     "cmov" CC " %%edx,%%eax\n\t mov %%rax,%1\n\t cmp %3,%2\n\t set" CC " %%r8b\n\t"   \
+			     "mov %%r8,%4"                                                                     \
+			     : "=&r"(g64), "=&r"(g32), "+r"(a), "+r"(b), "=&r"(gs) : : "rax", "rdx", "r8", "cc");  \
+		a = vals[i], b = vals[j];                                                                      \
+		e64 = cc_true(IDX, a, b) ? 0xa5a5a5a5c3c3c3c3ull : 0x1122334455667788ull;                      \
+		e32 = cc_true(IDX, a, b) ? 0xc3c3c3c3ull : 0x55667788ull;                                      \
+		es = 0xdeadbeefcafe0f00ull | (u64)cc_true(IDX, a, b);                                          \
+		checks += 3;                                                                                   \
+		if (g64 != e64) bad_mem(#NAME " cmov64", IDX, a, g64, e64);                                    \
+		if (g32 != e32) bad_mem(#NAME " cmov32", IDX, a, g32, e32);                                    \
+		if (gs != es) bad_mem(#NAME " setcc", IDX, a, gs, es);                                         \
+	}                                                                                                      \
+}
+CMOVT(cm_o, "o", 0) CMOVT(cm_no, "no", 1) CMOVT(cm_b, "b", 2) CMOVT(cm_ae, "ae", 3) CMOVT(cm_e, "e", 4) CMOVT(cm_ne, "ne", 5)
+CMOVT(cm_be, "be", 6) CMOVT(cm_a, "a", 7) CMOVT(cm_s, "s", 8) CMOVT(cm_ns, "ns", 9) CMOVT(cm_p, "p", 10) CMOVT(cm_np, "np", 11)
+CMOVT(cm_l, "l", 12) CMOVT(cm_ge, "ge", 13) CMOVT(cm_le, "le", 14) CMOVT(cm_g, "g", 15)
+
 int main(void)
 {
 	fillpg();
@@ -544,6 +589,8 @@ int main(void)
 	shr32_1(); shr32_4(); shr32_31(); sar64_1(); sar64_12(); sar64_63(); sar32_1(); sar32_3(); sar32_31();
 	movzx_b32(); movzx_b64(); movzx_w32(); movzx_w64(); movsx_b32(); movsx_b64(); movsx_w32(); movsx_w64(); movzx_sil();
 	m_movzxb(); m_movzxw64(); m_movsxb32(); m_movsxb64(); m_movsxw32(); m_movsxw64();
+	cm_o(); cm_no(); cm_b(); cm_ae(); cm_e(); cm_ne(); cm_be(); cm_a(); cm_s(); cm_ns(); cm_p(); cm_np();
+	cm_l(); cm_ge(); cm_le(); cm_g();
 	check_stack();
 	printf(fails ? "FAIL (%d of %d checks)\n" : "PASS (%d checks)\n", fails ? fails : checks, checks);
 	return !!fails;

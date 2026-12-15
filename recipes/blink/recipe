@@ -1,5 +1,5 @@
 name=blink
-version=1.8.0-git
+version=1.9.0-git
 mode=native
 desc="x86-64 Linux emulator (Blink) with a path JIT to Wasm (docs/JIT.md): runs x86-64 apps, mode 2"
 depends=""
