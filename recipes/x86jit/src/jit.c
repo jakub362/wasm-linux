@@ -559,6 +559,116 @@ CMOVT(cm_o, "o", 0) CMOVT(cm_no, "no", 1) CMOVT(cm_b, "b", 2) CMOVT(cm_ae, "ae",
 CMOVT(cm_be, "be", 6) CMOVT(cm_a, "a", 7) CMOVT(cm_s, "s", 8) CMOVT(cm_ns, "ns", 9) CMOVT(cm_p, "p", 10) CMOVT(cm_np, "np", 11)
 CMOVT(cm_l, "l", 12) CMOVT(cm_ge, "ge", 13) CMOVT(cm_le, "le", 14) CMOVT(cm_g, "g", 15)
 
+
+/* ---- SSE2: 128-bit moves and bit/byte operations; expected values are computed in C ---- */
+static void sse_ref(int k, const unsigned char *a, const unsigned char *m, unsigned char *out)
+{
+	for (int i = 0; i < 16; i++) {
+		unsigned char r;
+		switch (k) {
+		case 0: r = m[i]; break;
+		case 1: r = a[i] ^ m[i]; break;
+		case 2: r = a[i] & m[i]; break;
+		case 3: r = a[i] | m[i]; break;
+		case 4: r = ~a[i] & m[i]; break;
+		case 5: r = a[i] == m[i] ? 0xff : 0; break;
+		case 8: r = a[i] < m[i] ? a[i] : m[i]; break;
+		default: r = 0; break;
+		}
+		out[i] = r;
+	}
+	if (k == 6 || k == 7) {
+		int w = k == 6 ? 2 : 4;
+		for (int i = 0; i < 16; i += w) {
+			int eq = memcmp(a + i, m + i, w) == 0;
+			for (int j = 0; j < w; j++) out[i + j] = eq ? 0xff : 0;
+		}
+	}
+}
+static u64 sse_seed = 88172645463325252ull;
+static void sse_fill(unsigned char *a, unsigned char *m)
+{
+	for (int i = 0; i < 16; i++) {
+		sse_seed ^= sse_seed << 13; sse_seed ^= sse_seed >> 7; sse_seed ^= sse_seed << 17;
+		a[i] = (unsigned char)sse_seed;
+		m[i] = (sse_seed >> 40) & 1 ? a[i] : (unsigned char)(sse_seed >> 16);
+		if ((sse_seed >> 50) & 3) m[i] = a[i] ^ (unsigned char)((sse_seed >> 56) & 1);
+	}
+}
+#define SSEL(NAME, INSN, K, ALIGN)                                                                             \
+static void NAME(void)                                                                                         \
+{                                                                                                              \
+	for (unsigned rep = 0; rep < 4; rep++)                                                                 \
+	for (unsigned i = 0; i < NO; i++) {                                                                    \
+		u64 off = offs[i];                                                                             \
+		unsigned char a[16], m[16], out[16], want[16], *p = pg + off;                                  \
+		if ((ALIGN) && (off & 15)) continue;                                                           \
+		sse_fill(a, m);                                                                                \
+		memcpy(p, m, 16);                                                                              \
+		asm volatile("mov %0,%%rdi\n\t movdqu (%1),%%xmm0\n\t " INSN "\n\t movdqu %%xmm0,(%2)"         \
+			     : : "r"(p), "r"(a), "r"(out) : "rdi", "xmm0", "memory");                          \
+		sse_ref(K, a, m, want);                                                                        \
+		checks++;                                                                                      \
+		if (memcmp(out, want, 16)) bad_mem(#NAME " xmm0", off, *(u64 *)a, *(u64 *)out, *(u64 *)want);  \
+		else if (memcmp(p, m, 16)) bad_mem(#NAME " mem", off, *(u64 *)m, *(u64 *)p, *(u64 *)m);        \
+	}                                                                                                      \
+}
+#define SSES(NAME, INSN, ALIGN)                                                                                \
+static void NAME(void)                                                                                         \
+{                                                                                                              \
+	for (unsigned rep = 0; rep < 4; rep++)                                                                 \
+	for (unsigned i = 0; i < NO; i++) {                                                                    \
+		u64 off = offs[i];                                                                             \
+		unsigned char a[16], m[16], *p = pg + off, before[48], want[48];                               \
+		if ((ALIGN) && (off & 15)) continue;                                                           \
+		sse_fill(a, m);                                                                                \
+		memcpy(p, m, 16);                                                                              \
+		memcpy(before, p - 16, 48);                                                                    \
+		memcpy(want, before, 48); memcpy(want + 16, a, 16);                                            \
+		asm volatile("mov %0,%%rdi\n\t movdqu (%1),%%xmm0\n\t " INSN : : "r"(p), "r"(a)               \
+			     : "rdi", "xmm0", "memory");                                                       \
+		checks++;                                                                                      \
+		if (memcmp(p - 16, want, 48)) bad_mem(#NAME " mem", off, *(u64 *)a, *(u64 *)p, *(u64 *)a);    \
+	}                                                                                                      \
+}
+#define SSER(NAME, INSN, K)                                                                                    \
+static void NAME(void)                                                                                         \
+{                                                                                                              \
+	for (unsigned rep = 0; rep < 40; rep++) {                                                              \
+		unsigned char a[16], m[16], out[16], want[16];                                                 \
+		sse_fill(a, m);                                                                                \
+		asm volatile("movdqu (%0),%%xmm0\n\t movdqu (%1),%%xmm1\n\t " INSN "\n\t movdqu %%xmm0,(%2)"   \
+			     : : "r"(a), "r"(m), "r"(out) : "xmm0", "xmm1", "memory");                         \
+		sse_ref(K, a, m, want);                                                                        \
+		checks++;                                                                                      \
+		if (memcmp(out, want, 16)) bad_mem(#NAME, 0, *(u64 *)a, *(u64 *)out, *(u64 *)want);           \
+	}                                                                                                      \
+}
+SSEL(sse_ldu, "movdqu (%%rdi),%%xmm0", 0, 0) SSEL(sse_ldups, "movups (%%rdi),%%xmm0", 0, 0)
+SSEL(sse_lda, "movdqa (%%rdi),%%xmm0", 0, 1) SSEL(sse_ldaps, "movaps (%%rdi),%%xmm0", 0, 1)
+SSEL(sse_pxor, "pxor (%%rdi),%%xmm0", 1, 1) SSEL(sse_pand, "pand (%%rdi),%%xmm0", 2, 1)
+SSEL(sse_por, "por (%%rdi),%%xmm0", 3, 1) SSEL(sse_pandn, "pandn (%%rdi),%%xmm0", 4, 1)
+SSEL(sse_pcmpb, "pcmpeqb (%%rdi),%%xmm0", 5, 1) SSEL(sse_pcmpw, "pcmpeqw (%%rdi),%%xmm0", 6, 1)
+SSEL(sse_pcmpd, "pcmpeqd (%%rdi),%%xmm0", 7, 1) SSEL(sse_pminub, "pminub (%%rdi),%%xmm0", 8, 1)
+SSES(sse_stu, "movdqu %%xmm0,(%%rdi)", 0) SSES(sse_stups, "movups %%xmm0,(%%rdi)", 0)
+SSES(sse_sta, "movdqa %%xmm0,(%%rdi)", 1) SSES(sse_staps, "movaps %%xmm0,(%%rdi)", 1)
+SSER(sse_rmov, "movdqa %%xmm1,%%xmm0", 0) SSER(sse_rxor, "pxor %%xmm1,%%xmm0", 1) SSER(sse_rand, "pand %%xmm1,%%xmm0", 2)
+SSER(sse_ror, "por %%xmm1,%%xmm0", 3) SSER(sse_randn, "pandn %%xmm1,%%xmm0", 4) SSER(sse_rcmpb, "pcmpeqb %%xmm1,%%xmm0", 5)
+SSER(sse_rminub, "pminub %%xmm1,%%xmm0", 8) SSER(sse_rmovaps, "movaps %%xmm1,%%xmm0", 0)
+static void sse_movmsk(void)
+{
+	for (unsigned rep = 0; rep < 60; rep++) {
+		unsigned char a[16], m[16];
+		u64 got = ~0ull, want = 0;
+		sse_fill(a, m);
+		for (int i = 0; i < 16; i++) want |= (u64)(a[i] >> 7) << i;
+		asm volatile("movdqu (%1),%%xmm0\n\t mov $-1,%%rax\n\t pmovmskb %%xmm0,%%eax\n\t mov %%rax,%0"
+			     : "=r"(got) : "r"(a) : "rax", "xmm0", "memory");
+		checks++;
+		if (got != want) bad_mem("pmovmskb", 0, *(u64 *)a, got, want);
+	}
+}
+
 int main(void)
 {
 	fillpg();
@@ -591,6 +701,9 @@ int main(void)
 	m_movzxb(); m_movzxw64(); m_movsxb32(); m_movsxb64(); m_movsxw32(); m_movsxw64();
 	cm_o(); cm_no(); cm_b(); cm_ae(); cm_e(); cm_ne(); cm_be(); cm_a(); cm_s(); cm_ns(); cm_p(); cm_np();
 	cm_l(); cm_ge(); cm_le(); cm_g();
+	sse_ldu(); sse_ldups(); sse_lda(); sse_ldaps(); sse_pxor(); sse_pand(); sse_por(); sse_pandn(); sse_pcmpb(); sse_pcmpw();
+	sse_pcmpd(); sse_pminub(); sse_stu(); sse_stups(); sse_sta(); sse_staps(); sse_rmov(); sse_rxor(); sse_rand(); sse_ror();
+	sse_randn(); sse_rcmpb(); sse_rminub(); sse_rmovaps(); sse_movmsk();
 	check_stack();
 	printf(fails ? "FAIL (%d of %d checks)\n" : "PASS (%d checks)\n", fails ? fails : checks, checks);
 	return !!fails;

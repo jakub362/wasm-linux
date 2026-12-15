@@ -118,3 +118,14 @@ while `m->attention` and `m->invalidated` are clear; `BLINK_WASMJIT_LOOP=0` disa
 (about 6%): the dispatch is not the main cost any more, the loads and stores of registers and flags are.
 
 Next: keeping registers and flags in Wasm locals across a path (the real remaining cost), `imul`, shifts by `cl`.
+
+## cmovcc, setcc and SSE2 (blink 1.9/1.10)
+
+- `cmovcc Gv,Ev` and `setcc Eb` (registers) use the same condition code evaluation as `jcc`.
+- SSE2 with Wasm SIMD (`BLINK_WASMJIT_SSE=0` turns it off): `movups/movupd/movaps/movapd/movdqa/movdqu` (register,
+  load, store), `pxor/pand/por/pandn`, `pcmpeqb/w/d`, `pminub`, and `pmovmskb` (register). Memory forms use the
+  TLB fast path; the aligned ones (and all legacy-SSE operations with a memory operand) also need a 16-byte aligned
+  address, otherwise the interpreter runs the instruction and raises the fault. glibc's string functions are
+  built from these.
+- A 4 KiB movdqa/pxor/movdqu loop, 100000 times: 3 s with SSE off, 1 s with SSE on (JIT off is slower still).
+- The JIT keeps one table per thread and flushes it after `fork()` (a Wasm function table belongs to one instance).

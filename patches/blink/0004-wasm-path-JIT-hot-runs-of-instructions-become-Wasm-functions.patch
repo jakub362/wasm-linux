@@ -117,10 +117,10 @@ index 0c21e43..ed21a45 100644
      if (CopyToUserWrite(m, bufaddr, buf, rc) == -1) rc = -1;
 diff --git a/blink/wasmjit.c b/blink/wasmjit.c
 new file mode 100644
-index 0000000..1d53468
+index 0000000..a451411
 --- /dev/null
 +++ b/blink/wasmjit.c
-@@ -0,0 +1,889 @@
+@@ -0,0 +1,984 @@
 +// Path JIT for the Wasm host (Wasm Linux). Blink's own JIT emits x86-64/aarch64 machine code; here a hot run of
 +// guest instructions becomes a Wasm module with one function, loaded with wl_module_load() (docs/JIT.md in
 +// the wasm-linux repository). For each instruction the function does what JitlessDispatch does: advance ip,
@@ -174,7 +174,7 @@ index 0000000..1d53468
 +} rec;
 +static int g_paths;
 +static int g_enabled = -1, g_inline = 1;
-+static bool g_mem = true, g_loop = true;
++static bool g_mem = true, g_loop = true, g_sse = true;
 +static unsigned long g_runs, g_ops_run, g_failed;
 +
 +static void PrintStats(void) {
@@ -192,6 +192,8 @@ index 0000000..1d53468
 +    g_mem = !(e && *e == '0') && !HasLinearMapping();
 +    e = getenv("BLINK_WASMJIT_LOOP");
 +    g_loop = !(e && *e == '0');
++    e = getenv("BLINK_WASMJIT_SSE");
++    g_sse = !(e && *e == '0');
 +    if (getenv("BLINK_WASMJIT_STATS")) atexit(PrintStats);
 +  }
 +  return g_enabled;
@@ -626,9 +628,102 @@ index 0000000..1d53468
 +  return true;
 +}
 +
++
++// ---- SSE2 128-bit moves and bit/byte operations ---------------------------------------------------------------
++// Wasm SIMD (v128) does the work. Memory forms go through the same TLB fast path; the aligned forms (movaps, movdqa
++// and every legacy-SSE operation with a memory operand) also need a 16-byte aligned address, otherwise the interpreter
++// runs the instruction and raises the fault.
++static size_t XmmOff(int r) { return offsetof(struct Machine, xmm) + (size_t)r * 16; }
++static void V128(struct Buf *c, int op) { B(c, 0xfd), B(c, op); }
++static void XLoad(struct Buf *c, int r) { LGet(c, LM), V128(c, 0x00), B(c, 0), Uleb(c, XmmOff(r)); }  // v128.load
++
++static bool InlineSse(struct Buf *c, struct Op *o, int *pending) {
++  u64 rde = o->rde;
++  int opc = Mopcode(rde), reg = RexrReg(rde), rm = RexbRm(rde);
++  bool isreg = IsModrmRegister(rde), osz = Osz(rde), store = false, aligned = false, mask = false;
++  int vop = -1, rep = Rep(rde);
++  if (Lock(rde) || Mode(rde) != XED_MODE_LONG) return false;
++  if (opc < 0x100) return false;
++  switch (opc) {
++    case 0x110: case 0x111:  // movups / movupd
++      if (rep) return false;
++      store = opc == 0x111;
++      break;
++    case 0x128: case 0x129:  // movaps / movapd
++      if (rep) return false;
++      store = opc == 0x129, aligned = true;
++      break;
++    case 0x16f: case 0x17f:  // movdqa (66) / movdqu (F3)
++      if (osz ? rep != 0 : rep != 3) return false;
++      store = opc == 0x17f, aligned = osz;
++      break;
++    case 0x1ef: vop = 0x51; goto logic;  // pxor
++    case 0x1db: vop = 0x4e; goto logic;  // pand
++    case 0x1eb: vop = 0x50; goto logic;  // por
++    case 0x1df: vop = 0x4f; goto logic;  // pandn
++    case 0x174: vop = 0x23; goto logic;  // pcmpeqb
++    case 0x175: vop = 0x2d; goto logic;  // pcmpeqw
++    case 0x176: vop = 0x37; goto logic;  // pcmpeqd
++    case 0x1da: vop = 0x79; goto logic;  // pminub
++    logic:
++      if (!osz || rep) return false;
++      aligned = true;
++      break;
++    case 0x1d7:  // pmovmskb Gd,Ux
++      if (!osz || rep || !isreg) return false;
++      mask = true;
++      break;
++    default:
++      return false;
++  }
++  if (mask) {
++    XLoad(c, rm), V128(c, 0x64), B(c, 0xad), LSet(c, LZ);  // i8x16.bitmask, extend_u
++    StoreRegFrom(c, reg, LZ);
++    *pending += o->oplen;
++    return true;
++  }
++  if (isreg) {
++    if (store) {  // movups xmm/m, xmm with a register: xmm[rm] = xmm[reg]
++      LGet(c, LM), XLoad(c, reg), V128(c, 0x0b), B(c, 0), Uleb(c, XmmOff(rm));
++    } else if (vop < 0) {  // move
++      LGet(c, LM), XLoad(c, rm), V128(c, 0x0b), B(c, 0), Uleb(c, XmmOff(reg));
++    } else {
++      LGet(c, LM);
++      if (vop == 0x4f) XLoad(c, rm), XLoad(c, reg);  // pandn: ~dst & src = src andnot dst
++      else XLoad(c, reg), XLoad(c, rm);
++      V128(c, vop), V128(c, 0x0b), B(c, 0), Uleb(c, XmmOff(reg));
++    }
++    *pending += o->oplen;
++    return true;
++  }
++  if (!g_mem || o->oplen == 0 || !EAOk(rde)) return false;
++  FlushIp(c, pending, o->oplen);
++  EmitEA(c, o);
++  LSet(c, LE);
++  EmitCheck(c, 16, store);
++  if (aligned) LGet(c, LE), I64(c, 15), B(c, 0x83), B(c, 0x50), B(c, 0x71);  // and (ea & 15) == 0
++  B(c, 0x04), B(c, 0x40);  // if (fast)
++  EmitHost(c);
++  if (store) {
++    LGet(c, LH), XLoad(c, reg), V128(c, 0x0b), B(c, 0), Uleb(c, 0);
++  } else if (vop < 0) {
++    LGet(c, LM), LGet(c, LH), V128(c, 0x00), B(c, 0), Uleb(c, 0), V128(c, 0x0b), B(c, 0), Uleb(c, XmmOff(reg));
++  } else {
++    LGet(c, LM);
++    if (vop == 0x4f) LGet(c, LH), V128(c, 0x00), B(c, 0), Uleb(c, 0), XLoad(c, reg);
++    else XLoad(c, reg), LGet(c, LH), V128(c, 0x00), B(c, 0), Uleb(c, 0);
++    V128(c, vop), V128(c, 0x0b), B(c, 0), Uleb(c, XmmOff(reg));
++  }
++  B(c, 0x05);  // else: the interpreter
++  EmitCall(c, o);
++  B(c, 0x0b);
++  return true;
++}
++
 +static bool Inline(struct Buf *c, struct Op *o, int *pending) {
 +  u64 rde = o->rde;
 +  int opc = Mopcode(rde), ll = RegLog2(rde), bits = ll == 3 ? 64 : 32, t, rm, reg;
++  if (g_sse && InlineSse(c, o, pending)) return true;
 +  if (Rep(rde) || Lock(rde) || Mode(rde) != XED_MODE_LONG) return false;
 +  rm = RexbRm(rde), reg = RexrReg(rde);
 +  if (InlineMem(c, o, pending)) return true;
