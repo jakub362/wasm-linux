@@ -321,7 +321,7 @@ build_pkg() {
 	recipe_dir="$(cd "$1" && pwd)"
 	[ -f "$recipe_dir/recipe" ] || die "no recipe in $recipe_dir"
 	(
-		name="" version="" mode="native" kind="app" desc="" depends="" makedepends="" source=""
+		name="" version="" mode="native" kind="app" bundle="yes" desc="" depends="" makedepends="" source=""
 		build() { :; }
 		package() { :; }
 		export recipedir="$recipe_dir"
@@ -396,6 +396,8 @@ build_pkg() {
 		size=$(stat -c %s "$REPO/$file")
 		printf '%s|%s|%s|%s|%s|%s|%s\n' "$name" "$version" "$mode" "$size" "$file" "$depends" "$desc" \
 			> "$REPO/$name.meta"
+		# bundle=no: too big for the website; the package stays in the repo (release asset) only
+		if [ "$bundle" = no ]; then : > "$REPO/$name.nobundle"; else rm -f "$REPO/$name.nobundle"; fi
 		log "done: $file ($size bytes)"
 	)
 }
@@ -414,10 +416,17 @@ make_image() {
 	# The boot image carries the index and pkgfetch; the packages go on the website
 	# (out/pkgs -> pkgs/) and are downloaded when installed.
 	cp "$REPO"/INDEX "$stage/var/lib/pkg/repo/"
+	for nb in "$REPO"/*.nobundle; do
+		[ -f "$nb" ] || continue
+		grep -v "^$(basename "$nb" .nobundle)|" "$stage/var/lib/pkg/repo/INDEX" > "$stage/INDEX.tmp" && mv "$stage/INDEX.tmp" "$stage/var/lib/pkg/repo/INDEX"
+	done
 	toolchain_env
 	"$CC" -O2 -o "$stage/usr/libexec/pkg/pkgfetch" "$WL_HOME/pkgtools/pkgfetch.c" || die "pkgfetch didn't build"
 	rm -rf "$WL_OUT/pkgs" && mkdir -p "$WL_OUT/pkgs"
-	cp "$REPO"/*.pkg "$WL_OUT/pkgs/"
+	for f in "$REPO"/*.pkg; do
+		n=$(sed -n "s/^\([^|]*\)|.*/\1/p" "$REPO/$(basename "$f" | sed "s/-[^-]*\.pkg$//").meta" 2>/dev/null)
+		[ -f "$REPO/$(basename "$f" | sed "s/-[^-]*\.pkg$//").nobundle" ] || cp "$f" "$WL_OUT/pkgs/"
+	done
 	(cd "$stage" && find . | cpio --quiet -o -H newc -R 0:0) | gzip -9 > "$WL_OUT/pkg-repo.cpio.gz"
 	log "image: $WL_OUT/pkg-repo.cpio.gz ($(stat -c %s "$WL_OUT/pkg-repo.cpio.gz") bytes), packages in $WL_OUT/pkgs ($(du -sh "$WL_OUT/pkgs" | cut -f1))"
 }

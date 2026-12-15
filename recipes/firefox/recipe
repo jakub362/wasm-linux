@@ -1,0 +1,41 @@
+# Firefox ESR: Debian's own x86-64 build, run by the Blink emulator (mode=qemu; the kernel hands every x86-64 ELF
+# file to /usr/libexec/pkg/x86_64-runner). Not compiled for Wasm: that needs Rust for a target that does not exist
+# plus GTK3 and a dozen libraries, weeks of porting. Everything it needs comes from Debian's packages (glibc,
+# GTK3, ...), listed in debs.lock (pkgtools/deb-closure.py firefox-esr; regenerate it for another release).
+# Slow (emulated), and Blink must run threads, fork and sockets for Firefox's processes: see docs/X86-APPS.md.
+# Big (the closure is about 120 MiB to download): not part of the web bundle (bundle=no).
+name=firefox
+version=153.5.1esr
+mode=qemu
+bundle=no
+desc="Firefox ESR (Debian x86-64 build with its libraries, emulated by Blink)"
+depends="blink"
+source="local:$recipedir/src"
+
+build() {
+	mkdir -p root || return 1
+	while read -r name ver file sha size; do
+		f=$(wl_fetch "https://deb.debian.org/debian/$file|$sha") || return 1
+		dpkg-deb -x "$f" root || return 1
+	done < "$recipedir/debs.lock"
+	rm -rf root/usr/share/doc root/usr/share/man root/usr/share/info root/usr/share/lintian root/usr/share/locale \
+		root/usr/lib/x86_64-linux-gnu/gconv root/var root/etc/ssl 2>/dev/null
+	[ -x root/usr/lib/firefox-esr/firefox-esr ] || { echo "firefox: firefox-esr not in the Debian packages" >&2; return 1; }
+}
+
+package() {
+	mkdir -p "$pkgdir/usr" "$pkgdir/lib64" "$pkgdir/etc" || return 1
+	cp -a root/usr/. "$pkgdir/usr/" || return 1
+	[ -d root/etc ] && cp -a root/etc/. "$pkgdir/etc/"
+	# the program interpreter named in every x86-64 ELF file
+	cp -L root/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 "$pkgdir/lib64/ld-linux-x86-64.so.2" || return 1
+	# Wayland only (KWin's), no sandbox (no user namespaces here), plain profile directory
+	cat > "$pkgdir/usr/bin/firefox" <<'EOS'
+#!/bin/sh
+export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 \
+	MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_DISABLE_GPU_SANDBOX=1 MOZ_X11_EGL=0 \
+	LIBGL_ALWAYS_SOFTWARE=1 MOZ_WEBRENDER=0 HOME="${HOME:-/root}"
+exec /usr/lib/firefox-esr/firefox-esr "$@"
+EOS
+	chmod 755 "$pkgdir/usr/bin/firefox"
+}
