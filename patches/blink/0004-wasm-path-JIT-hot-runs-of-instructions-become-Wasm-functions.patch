@@ -1,3 +1,15 @@
+diff --git a/blink/linux.h b/blink/linux.h
+index 51973e2..d9d151a 100644
+--- a/blink/linux.h
++++ b/blink/linux.h
+@@ -720,6 +720,7 @@
+ #define SOCK_STREAM_LINUX 1
+ #define SOCK_DGRAM_LINUX  2
+ #define SOCK_RAW_LINUX    3
++#define SOCK_SEQPACKET_LINUX 5
+ 
+ #define IOV_MAX_LINUX 1024
+ 
 diff --git a/blink/machine.c b/blink/machine.c
 index 373264c..f3cabd8 100644
 --- a/blink/machine.c
@@ -63,10 +75,26 @@ index 749c565..be7b864 100644
    memset(m->opcache->icache, 0, sizeof(m->opcache->icache));
    m->opcache->codevirt = 0;
 diff --git a/blink/syscall.c b/blink/syscall.c
-index 0c21e43..925e220 100644
+index 0c21e43..ed21a45 100644
 --- a/blink/syscall.c
 +++ b/blink/syscall.c
-@@ -3313,6 +3313,20 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 path,
+@@ -62,6 +62,7 @@
+ #include "blink/flag.h"
+ #include "blink/iovs.h"
+ #include "blink/limits.h"
++#include "blink/wasmjit.h"
+ #include "blink/linux.h"
+ #include "blink/loader.h"
+ #include "blink/log.h"
+@@ -455,6 +456,7 @@ static int Fork(struct Machine *m, u64 flags, u64 stack, u64 ctid) {
+              m->system->pid, m->tid, newpid, newpid);
+     m->tid = m->system->pid = newpid;
+     m->system->isfork = true;
++    WjFlush();  // the Wasm function table of the new process has none of the parent's compiled paths
+     RemoveOtherThreads(m->system);
+ #ifdef __CYGWIN__
+     // Cygwin doesn't seem to properly set the PROT_EXEC
+@@ -3313,6 +3315,20 @@ static ssize_t SysReadlinkat(struct Machine *m, int dirfd, i64 path,
    // implementations (e.g. Musl) consider it to be posixly incorrect.
    if (bufsiz <= 0) return einval();
    if (!(buf = (char *)AddToFreeList(m, malloc(bufsiz)))) return -1;
@@ -993,3 +1021,31 @@ index 0000000..be29e64
 +#endif
 +
 +#endif /* BLINK_WASMJIT_H_ */
+diff --git a/blink/xlat.c b/blink/xlat.c
+index 333c0ce..94a04b5 100644
+--- a/blink/xlat.c
++++ b/blink/xlat.c
+@@ -553,6 +553,7 @@ int XlatSocketType(int x) {
+     XLAT(SOCK_STREAM_LINUX, SOCK_STREAM);
+     XLAT(SOCK_DGRAM_LINUX, SOCK_DGRAM);
+     XLAT(SOCK_RAW_LINUX, SOCK_RAW);
++    XLAT(SOCK_SEQPACKET_LINUX, SOCK_SEQPACKET);
+     default:
+       LOGF("%s %d not supported yet", "socket type", x);
+       return einval();
+@@ -609,6 +610,15 @@ int XlatSocketOptname(int level, int optname) {
+         XLAT(SO_SNDTIMEO_LINUX, SO_SNDTIMEO);
+         XLAT(SO_RCVLOWAT_LINUX, SO_RCVLOWAT);
+         XLAT(SO_SNDLOWAT_LINUX, SO_SNDLOWAT);
++#ifdef SO_PASSCRED
++        XLAT(16, SO_PASSCRED);
++#endif
++#ifdef SO_PEERCRED
++        XLAT(17, SO_PEERCRED);
++#endif
++#ifdef SO_LINGER
++        XLAT(SO_LINGER_LINUX, SO_LINGER);
++#endif
+ #ifndef DISABLE_NONPOSIX
+ #ifdef SO_REUSEPORT
+         XLAT(SO_REUSEPORT_LINUX, SO_REUSEPORT);

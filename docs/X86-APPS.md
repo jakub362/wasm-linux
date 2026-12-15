@@ -22,8 +22,12 @@ run instead in the Blink emulator, with a path JIT (docs/JIT.md).
 3. libselinux1 added to debs.lock (libmozgtk needs it).
 4. The earlier "Illegal instruction" did not come back.
 
-Open: `firefox-esr --headless --screenshot x.png about:blank` ends with a segfault of the Blink process (or "Killed"),
-no output beyond the headless banner; Blink is built without logging (`-s -L` writes nothing), so the next step is a
-debug build of Blink (or a Wasm trap trace from the worker) to see which process dies and where. Fork children copy
-the whole 183 MiB libxul mapping (private copies of file mappings) and Firefox forks a lot, so memory is a suspect.
-3. Display: Wayland (`MOZ_ENABLE_WAYLAND=1`) against KWin; GTK3 under emulation, not tried yet.
+More fixes found with a debug Blink (`MODE=dbg`, then `blink -s -L /tmp/b.log prog`; the release build logs nothing):
+SOCK_SEQPACKET sockets, SO_PASSCRED/SO_PEERCRED/SO_LINGER options (Firefox's IPC), and the JIT table after `fork()`
+(a child's Wasm function table has none of the parent's compiled paths: "null function" crash, now flushed).
+The "Killed"/segfault seen before was Firefox aborting on the failed socketpair/setsockopt, then Blink's exit path
+killing its other threads.
+
+Open: `firefox-esr --headless --screenshot x.png about:blank` now runs past that point but takes more than 9 minutes
+without finishing under Blink in the local test (no crash, no screenshot yet). Needs a longer run, and probably a
+faster path (the JIT covers only straight-line integer code: SSE/AVX and calls through the PLT still interpret).
