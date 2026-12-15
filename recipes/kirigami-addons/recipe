@@ -1,0 +1,14 @@
+# Kirigami Addons: extra QML components (FormCard, Avatar, ...) and KirigamiApp, used by Discover. Static.
+# Sounds (needs QtMultimedia) and onboarding (QtQuick.Effects) are left out: Discover uses neither.
+name=kirigami-addons
+version=1.16.2
+kind=lib
+desc="KDE Kirigami Addons QML components"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtdeclarative qtsvg qtshadertools kirigami ki18n kconfig kcoreaddons kguiaddons kcolorscheme kcrash kiconthemes kglobalaccel"
+source="https://download.kde.org/stable/kirigami-addons/kirigami-addons-1.16.2.tar.xz|71e5c4dcadfb73547450bae0f8bfe3688832045aa7a84e5b9027fe9d810a9673"
+
+build() {
+	sed -i -e '/add_subdirectory(sounds)/d' -e '/add_subdirectory(onboarding)/d' src/CMakeLists.txt || return 1
+	sed -i 's/ QuickEffects)/)/' CMakeLists.txt || return 1
+	wl_kde -DBUILD_TESTING=OFF
+}

@@ -98,6 +98,9 @@ jobs:
       - name: Build packages
         id: packages
         run: ./build.sh packages
+        env:
+          # work in progress: they may fail without blocking the other packages (docs: README, Discover)
+          WL_ALLOW_FAIL: "discover kirigami-addons"
 
       # The full log needs a GitHub login; annotations don't. Put the tail of
       # each failing recipe's build log in one, so the cause is visible on

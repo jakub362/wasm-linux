@@ -1,0 +1,90 @@
+# Discover, KDE's software center, with a backend for Wasm Linux's own package manager (`pkg`).
+# Upstream's backends need PackageKit, Flatpak, Snap or AppStream, none of which exist here, so:
+# - AppStream (libappstream, hard requirement of the upstream CMake) is left out: Discover's own code
+#   already builds without it ("if (TARGET AppStreamQt)"), only its find_package is REQUIRED.
+# - KDE Purpose (the Share dialog) is replaced by an empty QML module (qml-stubs), the update KCM and
+#   notifier plasmoid are not built.
+# - recipes/discover/pkgbackend is the backend: it reads /var/lib/pkg/repo/INDEX and /var/lib/pkg/installed
+#   and runs `pkg install|remove NAME` with QProcess. DiscoverBackendsFactory loads it directly (no plugin
+#   directory scan: everything is static).
+# Plugins and QML modules are linked in and registered like Dolphin's (pkgtools/kde-app-plugins.sh) and
+# Plasma's (pkgtools/kde-app-qml.sh). Work in progress: built in CI only (WL_ALLOW_FAIL), see README.
+name=discover
+version=6.8.4.1
+mode=native
+desc="Discover, KDE's software center (installs packages with pkg)"
+depends="fonts-dejavu,breeze-icons"
+makedepends="extra-cmake-modules kf6-host-tools qtbase qtsvg qtdeclarative kirigami kirigami-addons karchive kconfig kcoreaddons kcrash kdbusaddons ki18n kio kcmutils knotifications kstatusnotifieritem kiconthemes kidletime kwindowsystem kjobwidgets kcolorscheme kguiaddons kwidgetsaddons qcoro breeze"
+source="https://download.kde.org/stable/plasma/6.8.4/discover-6.8.4.tar.xz|b6be40330dcdc09e84ff2597c443801a90f80c2a6ace0d23f7e1b6a7bc16c106"
+
+build() {
+	mkdir -p libdiscover/pkgbackend _wl || return 1
+	cp "$recipedir"/pkgbackend/PkgBackend.h "$recipedir"/pkgbackend/PkgBackend.cpp libdiscover/pkgbackend/ || return 1
+	sh "$WL_HOME/pkgtools/kde-app-plugins.sh" "$PWD/_wl" || return 1
+	sh "$WL_HOME/pkgtools/kde-app-qml.sh" "$PWD/_wl" "$PWD/discover/qml" "$WL_DEPS/usr/qml/org/kde/kirigamiaddons" || return 1
+	python3 -I - "$PWD" <<'PY' || return 1
+import sys
+src = sys.argv[1]
+def edit(path, pairs):
+    s = open(path).read()
+    for old, new in pairs:
+        assert s.count(old) == 1, f"{path}: no single match for {old!r}"
+        s = s.replace(old, new)
+    open(path, "w").write(s)
+edit("CMakeLists.txt", [
+    ("find_package(KF6 ${KF6_MIN_VERSION} REQUIRED Kirigami CoreAddons Config Crash DBusAddons I18n Archive XmlGui KIO KCMUtils IdleTime Notifications Purpose StatusNotifierItem IconThemes)",
+     "find_package(KF6 ${KF6_MIN_VERSION} REQUIRED Kirigami CoreAddons Config Crash DBusAddons I18n Archive XmlGui KIO KCMUtils IdleTime Notifications StatusNotifierItem IconThemes)"),
+    ("find_package(packagekitqt6 1.0.1 CONFIG)", "# Wasm Linux: no PackageKit"),
+    ("find_package(AppStreamQt 1.0.4 CONFIG REQUIRED)", "# Wasm Linux: no AppStream"),
+    ("find_package(KF6KirigamiAddons 1.10.0 REQUIRED)",
+     "find_package(KF6KirigamiAddons 1.10.0 REQUIRED)\nif(NOT TARGET KirigamiApp)\n    add_library(KirigamiApp INTERFACE)\n    target_link_libraries(KirigamiApp INTERFACE KF6::KirigamiApp)\nendif()"),
+    ("add_subdirectory(exporter)", "# Wasm Linux: no exporter"),
+])
+edit("libdiscover/CMakeLists.txt", [
+    ("add_library(DiscoverCommon ${discovercommon_SRCS})",
+     "add_library(DiscoverCommon ${discovercommon_SRCS} pkgbackend/PkgBackend.cpp pkgbackend/PkgBackend.h)\n"
+     "target_link_libraries(DiscoverCommon PUBLIC Qt::Core)\n"
+     "install(FILES pkgbackend/pkg-backend-categories.xml DESTINATION ${KDE_INSTALL_DATADIR}/libdiscover/categories)"),
+])
+edit("libdiscover/DiscoverBackendsFactory.cpp", [
+    ("QVector<AbstractResourcesBackend *> DiscoverBackendsFactory::allBackends() const\n{",
+     "extern AbstractResourcesBackend *wlCreatePkgBackend(QObject *parent);\n\n"
+     "QVector<AbstractResourcesBackend *> DiscoverBackendsFactory::allBackends() const\n{\n"
+     "    return {wlCreatePkgBackend(QCoreApplication::instance())};"),
+    ("int DiscoverBackendsFactory::backendsCount() const\n{\n    return allBackendNames().count();", "int DiscoverBackendsFactory::backendsCount() const\n{\n    return 1;"),
+])
+edit("discover/CMakeLists.txt", [
+    ("install(TARGETS plasma-discover ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})",
+     "include(\"%s/_wl/wl_app_plugins.cmake\")\nwl_app_plugins(plasma-discover PRIVATE)\n"
+     "include(\"%s/_wl/wl_app_qml.cmake\")\nwl_app_qml(plasma-discover)\n"
+     "install(TARGETS plasma-discover ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})" % (src, src)),
+])
+edit("discover/main.cpp", [
+    ("int main(int argc, char **argv)\n{\n",
+     "extern void wlRegisterAppPlugins(); // Wasm Linux: pkgtools/kde-app-plugins.sh\n"
+     "extern void wlRegisterAppQml(); // Wasm Linux: pkgtools/kde-app-qml.sh\n\n"
+     "int main(int argc, char **argv)\n{\n    wlRegisterAppPlugins();\n    wlRegisterAppQml();\n"),
+])
+PY
+	cp "$recipedir"/pkgbackend/pkg-backend-categories.xml libdiscover/pkgbackend/ || return 1
+	wl_kde_build -DWITH_KCM=OFF -DWITH_NOTIFIER=OFF || return 1
+	[ -f _build/bin/plasma-discover ] || { echo "discover: _build/bin/plasma-discover not built" >&2; return 1; }
+}
+
+package() {
+	DESTDIR="$pkgdir" ninja -C _build install || return 1
+	rm -rf "$pkgdir/usr/include" "$pkgdir/usr/lib" "$pkgdir/usr/plugins" || return 1
+	# QML modules the program loads from files (the ones with a plugin are linked in; the qmldir files and
+	# pure QML are read from usr/qml). The qmldir "prefer :/qt/qml/" lines are removed, like for Plasma.
+	mkdir -p "$pkgdir/usr/qml/org/kde" || return 1
+	for m in kirigami kirigamiaddons; do
+		[ -d "$WL_DEPS/usr/qml/org/kde/$m" ] && cp -r "$WL_DEPS/usr/qml/org/kde/$m" "$pkgdir/usr/qml/org/kde/"
+	done
+	cp -r "$recipedir/qml-stubs/org/kde/purpose" "$pkgdir/usr/qml/org/kde/" || return 1
+	find "$pkgdir/usr/qml" -name qmldir -exec sed -i '/^prefer :\/qt\/qml\//d' {} + || return 1
+	[ -f "$pkgdir/usr/share/applications/org.kde.discover.desktop" ] || { echo "discover: desktop file missing" >&2; return 1; }
+	for b in "$pkgdir"/usr/bin/*; do
+		[ "$(od -A n -t x1 -N 4 "$b" | tr -d ' \n')" = 0061736d ] || continue
+		[ "${WL_KEEP_NAMES:-0}" = 1 ] || "$REAL_LLVM/llvm-objcopy" --remove-section=name "$b"
+	done
+}

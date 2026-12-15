@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Menu>
+  <Menu>
+    <Name>All packages</Name>
+    <Icon>applications-all</Icon>
+    <Categories>
+      <Category>pkg</Category>
+    </Categories>
+  </Menu>
+</Menu>

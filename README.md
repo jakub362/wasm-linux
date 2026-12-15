@@ -513,6 +513,10 @@ Steam (at least its game menu) and Minecraft. Order, with what each needs:
 9. Shared libraries: `dlopen` and a dynamic linker for Wasm (plugins, Java's native libraries, Firefox).
 10. KDE: System Settings, notifications, session services (kglobalaccel, kded), Discover with a backend for
     `pkg`, more KDE apps.
+    Discover (work in progress, 2026-12-15): `recipes/discover` (6.8.4 without AppStream/PackageKit/Purpose, its own
+    `pkg` backend in `recipes/discover/pkgbackend`), `recipes/kirigami-addons`, `pkgtools/kde-app-qml.sh`
+    (static QML modules for apps). Not built or run yet: CI only, listed in `WL_ALLOW_FAIL` so a failure does not
+    block the other packages.
 11. LibreOffice (huge C++ build; UNO components load libraries: needs 9).
 12. Firefox (Rust and C++, hours of CI; no JIT on Wasm, so SpiderMonkey runs as an interpreter; needs 8, 9).
 13. Java and Minecraft (a JVM without JIT, LWJGL's native libraries, OpenGL through Mesa's software renderer:
