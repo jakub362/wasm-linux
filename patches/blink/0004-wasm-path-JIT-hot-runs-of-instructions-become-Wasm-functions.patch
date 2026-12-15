@@ -64,10 +64,10 @@ index 749c565..be7b864 100644
    m->opcache->codevirt = 0;
 diff --git a/blink/wasmjit.c b/blink/wasmjit.c
 new file mode 100644
-index 0000000..a8a188e
+index 0000000..53d520f
 --- /dev/null
 +++ b/blink/wasmjit.c
-@@ -0,0 +1,557 @@
+@@ -0,0 +1,794 @@
 +// Path JIT for the Wasm host (Wasm Linux). Blink's own JIT emits x86-64/aarch64 machine code; here a hot run of
 +// guest instructions becomes a Wasm module with one function, loaded with wl_module_load() (docs/JIT.md in
 +// the wasm-linux repository). For each instruction the function does what JitlessDispatch does: advance ip,
@@ -120,6 +120,7 @@ index 0000000..a8a188e
 +} rec;
 +static int g_paths;
 +static int g_enabled = -1, g_inline = 1;
++static bool g_mem = true;
 +static unsigned long g_runs, g_ops_run, g_failed;
 +
 +static void PrintStats(void) {
@@ -133,6 +134,8 @@ index 0000000..a8a188e
 +    g_enabled = !(e && *e == '0');
 +    e = getenv("BLINK_WASMJIT_INLINE");
 +    g_inline = !(e && *e == '0');
++    e = getenv("BLINK_WASMJIT_MEM");
++    g_mem = !(e && *e == '0') && !HasLinearMapping();
 +    if (getenv("BLINK_WASMJIT_STATS")) atexit(PrintStats);
 +  }
 +  return g_enabled;
@@ -189,8 +192,9 @@ index 0000000..a8a188e
 +// direct jumps are translated to Wasm instead of calling their C implementations. The register file and the flags
 +// stay in the Machine (offsets are constants), so any op can still be a call. The flags are computed with the same
 +// formulas as blink/alu.c, so the results are identical to the interpreter's.
-+// Wasm locals: 0 = machine (i32); 1 = x, 2 = y, 3 = z (i64); 4 = i64 scratch; 6 = i32 flags.
-+enum { LM = 0, LX = 1, LY = 2, LZ = 3, LT = 4, LF = 6 };
++// Wasm locals: 0 = machine (i32); 1 = x, 2 = y, 3 = z, 4 = scratch, 5 = guest address, 6 = TLB entry (i64);
++// 7 = flags, 8 = TLB slot / host address (i32).
++enum { LM = 0, LX = 1, LY = 2, LZ = 3, LT = 4, LE = 5, LN = 6, LF = 7, LH = 8 };
 +
 +static void LGet(struct Buf *c, int i) { B(c, 0x20), B(c, i); }
 +static void LSet(struct Buf *c, int i) { B(c, 0x21), B(c, i); }
@@ -330,17 +334,244 @@ index 0000000..a8a188e
 +  if (cc & 1) B(c, 0x45);  // i32.eqz
 +}
 +
++
++// ---- Memory operands and stack instructions -------------------------------------------------------------------
++// Guest memory is reached through Blink's software TLB (m->tlb) and g_hostpages, the same data FindPageTableEntry()
++// and GetPageAddress() use. The translated code checks that the page of the access is in the TLB with the needed
++// permissions and does the access itself; whenever anything is unusual (TLB miss, page crossing, flushed TLB,
++// segment override, ...) it calls the interpreter's implementation of the instruction instead, which can fault,
++// fill the TLB and so on. Blink without a linear mapping (as here) is the only configuration supported.
++static void EmitCall(struct Buf *, struct Op *);
++
++static bool EAOk(u64 rde) {
++  return !IsModrmRegister(rde) && !Asz(rde) && Eamode(rde) == XED_MODE_LONG && !Sego(rde);
++}
++
++// push the effective address (i64) of the instruction's memory operand
++static void EmitEA(struct Buf *c, struct Op *o) {
++  u64 rde = o->rde;
++  int base = -1, index = -1, scale = 0;
++  if (SibExists(rde)) {
++    if (SibHasBase(rde)) base = RexbBase(rde);
++    if (SibHasIndex(rde)) index = SibIndex(rde) | Rexx(rde) << 3, scale = SibScale(rde);
++  } else if (ModrmRm(rde) == 5 && !ModrmMod(rde)) {
++    base = -2;  // rip-relative
++  } else {
++    base = RexbRm(rde);
++  }
++  if (base == -2) I64(c, o->pc + o->oplen + o->disp);
++  else {
++    I64(c, o->disp);
++    if (base >= 0) LoadReg(c, base, 64), B(c, 0x7c);
++  }
++  if (index >= 0) LoadReg(c, index, 64), ShlI(c, scale), B(c, 0x7c);
++}
++
++// push an i32: 1 if an access of n bytes at LE can be done directly. Leaves the TLB entry in LN.
++static void EmitCheck(struct Buf *c, int n, bool write) {
++  u64 need = PAGE_V | PAGE_U | PAGE_HOST | (write ? PAGE_RW : 0);
++  u64 mask = need | PAGE_RSRV;
++  // the access does not cross a page
++  LGet(c, LE), I64(c, 0xfff), B(c, 0x83), I64(c, 0x1000 - n), B(c, 0x58);
++  // LH = &m->tlb[(ea >> 12) & 31]
++  LGet(c, LM), I32(c, offsetof(struct Machine, tlb)), B(c, 0x6a);
++  LGet(c, LE), I64(c, 12), B(c, 0x88), B(c, 0xa7), I32(c, 31), B(c, 0x71), I32(c, 4), B(c, 0x74), B(c, 0x6a);
++  LSet(c, LH);
++  // the slot is for this page
++  LGet(c, LH), B(c, 0x29), MemArg(c, offsetof(struct MachineTlb, page));
++  LGet(c, LE), I64(c, -4096), B(c, 0x83), B(c, 0x51), B(c, 0x71);
++  // the entry is valid, user-accessible, backed by host memory, already resolved, and writable if needed
++  LGet(c, LH), B(c, 0x29), MemArg(c, offsetof(struct MachineTlb, entry)), B(c, 0x22), B(c, LN);
++  I64(c, mask), B(c, 0x83), I64(c, need), B(c, 0x51), B(c, 0x71);
++  // the TLB was not flagged for flushing
++  LGet(c, LM), B(c, 0x2d), MemArg(c, offsetof(struct Machine, invalidated)), B(c, 0x45), B(c, 0x71);
++}
++
++// LH = host address of the access at LE, whose TLB entry is in LN
++static void EmitHost(struct Buf *c) {
++  I32(c, (i32)(uintptr_t)&g_hostpages.p), B(c, 0x28), MemArg(c, 0);
++  LGet(c, LN), I64(c, PAGE_TA), B(c, 0x83), I64(c, 12), B(c, 0x88), B(c, 0xa7), I32(c, 2), B(c, 0x74), B(c, 0x6a);
++  B(c, 0x28), MemArg(c, 0);
++  LGet(c, LE), I64(c, 0xfff), B(c, 0x83), B(c, 0xa7), B(c, 0x6a);
++  LSet(c, LH);
++}
++
++static void HostLoad(struct Buf *c, int bits) {  // host address (LH) -> i64
++  LGet(c, LH);
++  if (bits == 64) B(c, 0x29), MemArg(c, 0);
++  else B(c, 0x35), MemArg(c, 0);  // i64.load32_u
++}
++
++// stack: i64 value, with the host address pushed before it
++static void HostStore(struct Buf *c, int bits) {
++  if (bits == 64) B(c, 0x37), MemArg(c, 0);
++  else B(c, 0xa7), B(c, 0x36), MemArg(c, 0);
++}
++
++static void SetIp(struct Buf *c, int local) {  // m->ip = local (an i64)
++  LGet(c, LM), LGet(c, local), B(c, 0x37), MemArg(c, offsetof(struct Machine, ip));
++}
++
++static bool InlineMem(struct Buf *c, struct Op *o, int *pending) {
++  u64 rde = o->rde;
++  int opc = Mopcode(rde), ll = RegLog2(rde), bits = ll == 3 ? 64 : 32, t = 0, rm = RexbRm(rde), reg = RexrReg(rde);
++  int kind;  // what to do with the memory operand
++  bool write = false, stack = false;
++  u64 next = o->pc + o->oplen;
++  enum { MOVLOAD, MOVSTORE, MOVSTOREI, ALUR, ALUM, ALUI, TESTM, TESTI, PUSH, PUSHI, POP, CALL, RET, CALLR };
++  if (!g_mem || o->oplen == 0) return false;
++  if (opc < 0x40) {
++    int low = opc & 7;
++    t = (opc >> 3) & 7;
++    if (ll < 2 || t == 2 || t == 3 || (low != 1 && low != 3) || !EAOk(rde)) return false;
++    kind = low == 1 ? ALUM : ALUR;
++    write = kind == ALUM && t != 7;
++  } else {
++    switch (opc) {
++      case 0x081:
++      case 0x083:
++        t = ModrmReg(rde);
++        if (ll < 2 || t == 2 || t == 3 || !EAOk(rde)) return false;
++        kind = ALUI, write = t != 7;
++        break;
++      case 0x085: if (ll < 2 || !EAOk(rde)) return false; kind = TESTM; break;
++      case 0x0f7:
++        if (ll < 2 || (ModrmReg(rde) & 6) || !EAOk(rde)) return false;
++        kind = TESTI;
++        break;
++      case 0x089: if (ll < 2 || !EAOk(rde)) return false; kind = MOVSTORE, write = true; break;
++      case 0x08b: if (ll < 2 || !EAOk(rde)) return false; kind = MOVLOAD; break;
++      case 0x0c7:
++        if (ll < 2 || ModrmReg(rde) || !EAOk(rde)) return false;
++        kind = MOVSTOREI, write = true;
++        break;
++      case 0x050: case 0x051: case 0x052: case 0x053: case 0x054: case 0x055: case 0x056: case 0x057:
++        if (Osz(rde)) return false;
++        kind = PUSH, write = stack = true;
++        break;
++      case 0x068: case 0x06a:
++        if (Osz(rde)) return false;
++        kind = PUSHI, write = stack = true;
++        break;
++      case 0x058: case 0x059: case 0x05a: case 0x05b: case 0x05c: case 0x05d: case 0x05e: case 0x05f:
++        if (Osz(rde)) return false;
++        kind = POP, stack = true;
++        break;
++      case 0x0e8:
++        if (Osz(rde)) return false;
++        kind = CALL, write = stack = true;
++        break;
++      case 0x0c3:
++        if (Osz(rde)) return false;
++        kind = RET, stack = true;
++        break;
++      case 0x0ff:  // call Ev (register form)
++        if (Osz(rde) || ModrmReg(rde) != 2 || !IsModrmRegister(rde)) return false;
++        kind = CALLR, write = stack = true;
++        break;
++      default:
++        return false;
++    }
++  }
++  FlushIp(c, pending, o->oplen);  // like the call path: m->ip is already past the instruction
++  if (kind == CALLR) LoadReg(c, rm, 64), LSet(c, LT);  // the target, before rsp changes
++  // LE = the address of the access
++  if (stack) {
++    LoadReg(c, 4, 64);
++    if (kind == POP || kind == RET) LSet(c, LE);
++    else I64(c, 8), B(c, 0x7d), LSet(c, LE);
++  } else {
++    EmitEA(c, o);
++    LSet(c, LE);
++  }
++  EmitCheck(c, bits == 64 || stack ? 8 : 4, write);
++  B(c, 0x04), B(c, 0x40);  // if (fast)
++  EmitHost(c);
++  switch (kind) {
++    case MOVLOAD:
++      HostLoad(c, bits), LSet(c, LZ), StoreRegFrom(c, reg, LZ);
++      break;
++    case MOVSTORE:
++      LGet(c, LH), LoadReg(c, reg, 64), HostStore(c, bits);
++      break;
++    case MOVSTOREI:
++      LGet(c, LH), I64(c, o->uimm0), HostStore(c, bits);
++      break;
++    case ALUR:  // op Gv,Ev
++      LoadReg(c, reg, bits), LSet(c, LX), HostLoad(c, bits), LSet(c, LY);
++      Compute(c, t, bits), SetFlags(c, t == 0 ? 0 : t == 5 || t == 7 ? 1 : 2, bits);
++      if (t != 7) StoreRegFrom(c, reg, LZ);
++      break;
++    case ALUM:  // op Ev,Gv
++      HostLoad(c, bits), LSet(c, LX), LoadReg(c, reg, bits), LSet(c, LY);
++      Compute(c, t, bits), SetFlags(c, t == 0 ? 0 : t == 5 || t == 7 ? 1 : 2, bits);
++      if (t != 7) LGet(c, LH), LGet(c, LZ), HostStore(c, bits);
++      break;
++    case ALUI:  // op Ev,Ib/Iz
++      HostLoad(c, bits), LSet(c, LX), I64(c, o->uimm0), Mask(c, bits), LSet(c, LY);
++      Compute(c, t, bits), SetFlags(c, t == 0 ? 0 : t == 5 || t == 7 ? 1 : 2, bits);
++      if (t != 7) LGet(c, LH), LGet(c, LZ), HostStore(c, bits);
++      break;
++    case TESTM:
++      HostLoad(c, bits), LSet(c, LX), LoadReg(c, reg, bits), LSet(c, LY);
++      Compute(c, 4, bits), SetFlags(c, 2, bits);
++      break;
++    case TESTI:
++      HostLoad(c, bits), LSet(c, LX), I64(c, o->uimm0), Mask(c, bits), LSet(c, LY);
++      Compute(c, 4, bits), SetFlags(c, 2, bits);
++      break;
++    case PUSH:
++      LGet(c, LH), LoadReg(c, RexbSrm(rde), 64), HostStore(c, 64);
++      StoreRegFrom(c, 4, LE);
++      break;
++    case PUSHI:
++      LGet(c, LH), I64(c, o->uimm0), HostStore(c, 64);
++      StoreRegFrom(c, 4, LE);
++      break;
++    case POP:
++      HostLoad(c, 64), LSet(c, LZ);
++      LGet(c, LM), LGet(c, LE), I64(c, 8), B(c, 0x7c), B(c, 0x37), MemArg(c, RegOff(4));  // rsp += 8
++      StoreRegFrom(c, RexbSrm(rde), LZ);                                                    // pop rsp: the value wins
++      break;
++    case CALL:
++      LGet(c, LH), I64(c, next), HostStore(c, 64);
++      StoreRegFrom(c, 4, LE);
++      LGet(c, LM), I64(c, next + o->disp), B(c, 0x37), MemArg(c, offsetof(struct Machine, ip));
++      break;
++    case CALLR:
++      LGet(c, LH), I64(c, next), HostStore(c, 64);
++      StoreRegFrom(c, 4, LE);
++      SetIp(c, LT);
++      break;
++    case RET:
++      HostLoad(c, 64), LSet(c, LZ);
++      LGet(c, LM), LGet(c, LE), I64(c, 8), B(c, 0x7c), B(c, 0x37), MemArg(c, RegOff(4));
++      SetIp(c, LZ);
++      break;
++  }
++  B(c, 0x05);  // else: the interpreter's own implementation
++  EmitCall(c, o);
++  B(c, 0x0b);  // end
++  return true;
++}
++
 +static bool Inline(struct Buf *c, struct Op *o, int *pending) {
 +  u64 rde = o->rde;
 +  int opc = Mopcode(rde), ll = RegLog2(rde), bits = ll == 3 ? 64 : 32, t, rm, reg;
 +  if (Rep(rde) || Lock(rde) || Mode(rde) != XED_MODE_LONG) return false;
 +  rm = RexbRm(rde), reg = RexrReg(rde);
++  if (InlineMem(c, o, pending)) return true;
 +  if (opc >= 0x70 && opc <= 0x7f) goto jcc;
 +  if (opc >= 0x180 && opc <= 0x18f) goto jcc;
 +  if (opc == 0x0eb || opc == 0x0e9) {  // jmp rel
 +    FlushIp(c, pending, o->oplen);
 +    LGet(c, LM), LGet(c, LM), B(c, 0x29), MemArg(c, offsetof(struct Machine, ip)), I64(c, o->disp), B(c, 0x7c);
 +    B(c, 0x37), MemArg(c, offsetof(struct Machine, ip));
++    return true;
++  }
++  if (opc == 0x0ff && !Osz(rde) && ModrmReg(rde) == 4 && IsModrmRegister(rde)) {  // jmp Ev (register form)
++    FlushIp(c, pending, 0);
++    LGet(c, LM), LoadReg(c, rm, 64), B(c, 0x37), MemArg(c, offsetof(struct Machine, ip));
 +    return true;
 +  }
 +  if (opc == 0x090) {  // nop (not xchg r8, rax and not pause)
@@ -457,42 +688,48 @@ index 0000000..a8a188e
 +  return true;
 +}
 +
++static void EmitCall(struct Buf *cp, struct Op *o) {
++  struct Buf c = *cp;
++  // m->oplen = oplen
++  B(&c, 0x20), B(&c, 0);
++  B(&c, 0x41), Sleb(&c, o->oplen);
++  B(&c, 0x3a), MemArg(&c, offsetof(struct Machine, oplen));  // i32.store8
++  // func(m, rde, disp, uimm0)
++  B(&c, 0x20), B(&c, 0);
++  B(&c, 0x42), Sleb(&c, (i64)o->rde);
++  B(&c, 0x42), Sleb(&c, o->disp);
++  B(&c, 0x42), Sleb(&c, (i64)o->uimm0);
++  B(&c, 0x41), Sleb(&c, (i32)(uintptr_t)o->func);
++  B(&c, 0x11), Uleb(&c, 1), Uleb(&c, 0);  // call_indirect type 1, table 0
++  // if (m->stashaddr) CommitStash(m)
++  B(&c, 0x20), B(&c, 0);
++  B(&c, 0x29), MemArg(&c, offsetof(struct Machine, stashaddr));
++  B(&c, 0x50);  // i64.eqz
++  B(&c, 0x45);  // i32.eqz
++  B(&c, 0x04), B(&c, 0x40);  // if
++  B(&c, 0x20), B(&c, 0);
++  B(&c, 0x41), Sleb(&c, (i32)(uintptr_t)CommitStash);
++  B(&c, 0x11), Uleb(&c, 0), Uleb(&c, 0);  // call_indirect type 0
++  B(&c, 0x0b);                            // end
++  // m->oplen = 0
++  B(&c, 0x20), B(&c, 0);
++  B(&c, 0x41), Sleb(&c, 0);
++  B(&c, 0x3a), MemArg(&c, offsetof(struct Machine, oplen));
++  *cp = c;
++}
++
 +static void *Compile(void) {
 +  int id, i;
 +  struct Buf out = {g_out, 0}, c = {g_body, 0}, s = {g_tmp, 0};
-+  B(&c, 2);  // locals: 5 x i64 (x, y, z, scratch, spare), 2 x i32
-+  B(&c, 4), B(&c, 0x7e);
++  B(&c, 2);  // locals: 6 x i64 (see the enum), 2 x i32
++  B(&c, 6), B(&c, 0x7e);
 +  B(&c, 2), B(&c, 0x7f);
 +  int pending = 0;
 +  for (i = 0; i < rec.n; i++) {
 +    struct Op *o = &rec.ops[i];
 +    if (g_inline && Inline(&c, o, &pending)) continue;
 +    FlushIp(&c, &pending, o->oplen);  // m->ip += pending + oplen
-+    // m->oplen = oplen
-+    B(&c, 0x20), B(&c, 0);
-+    B(&c, 0x41), Sleb(&c, o->oplen);
-+    B(&c, 0x3a), MemArg(&c, offsetof(struct Machine, oplen));  // i32.store8
-+    // func(m, rde, disp, uimm0)
-+    B(&c, 0x20), B(&c, 0);
-+    B(&c, 0x42), Sleb(&c, (i64)o->rde);
-+    B(&c, 0x42), Sleb(&c, o->disp);
-+    B(&c, 0x42), Sleb(&c, (i64)o->uimm0);
-+    B(&c, 0x41), Sleb(&c, (i32)(uintptr_t)o->func);
-+    B(&c, 0x11), Uleb(&c, 1), Uleb(&c, 0);  // call_indirect type 1, table 0
-+    // if (m->stashaddr) CommitStash(m)
-+    B(&c, 0x20), B(&c, 0);
-+    B(&c, 0x29), MemArg(&c, offsetof(struct Machine, stashaddr));
-+    B(&c, 0x50);  // i64.eqz
-+    B(&c, 0x45);  // i32.eqz
-+    B(&c, 0x04), B(&c, 0x40);  // if
-+    B(&c, 0x20), B(&c, 0);
-+    B(&c, 0x41), Sleb(&c, (i32)(uintptr_t)CommitStash);
-+    B(&c, 0x11), Uleb(&c, 0), Uleb(&c, 0);  // call_indirect type 0
-+    B(&c, 0x0b);                            // end
-+    // m->oplen = 0
-+    B(&c, 0x20), B(&c, 0);
-+    B(&c, 0x41), Sleb(&c, 0);
-+    B(&c, 0x3a), MemArg(&c, offsetof(struct Machine, oplen));
++    EmitCall(&c, o);
 +  }
 +  FlushIp(&c, &pending, 0);
 +  B(&c, 0x0b);  // end of the function

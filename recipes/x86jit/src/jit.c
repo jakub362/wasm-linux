@@ -307,8 +307,156 @@ JCC(l32, "l", "cmp %%ecx,%%eax") JCC(a32, "a", "add %%ecx,%%eax") JCC(o32, "o", 
 	else { z = KIND == 2 ? (x ^ y) : (x & y); wf = model(2, BITS, 0, 0, &z, 0); } \
 	checks++; if (got != (u64)cond(CCN, wf)) bad("jcc_" #N, x, y, got, fl & ALL, cond(CCN, wf), wf); } } while (0)
 
+
+/* ---- memory operands: each memory form is compared with the equivalent load / register op / store sequence ---- */
+static unsigned char pg[3 * 4096 + 64] __attribute__((aligned(4096)));
+static unsigned char ref[128], after1[32];
+static u64 offs[] = {0, 8, 100, 4080, 4084, 4088, 4089, 4092, 4093, 4095, 4096, 4097, 4100, 8180, 8185, 8191};
+#define NO (sizeof offs / sizeof offs[0])
+
+static void fillpg(void)
+{
+	u64 x = 0x9e3779b97f4a7c15ull;
+	for (unsigned i = 0; i < sizeof pg; i++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; pg[i] = (unsigned char)x; }
+}
+static void bad_mem(const char *w, u64 off, u64 x, u64 got, u64 want)
+{
+	if (fails++ < 25) printf("  FAIL %s off=%llu x=%llx: got %llx want %llx\n", w, (unsigned long long)off,
+				 (unsigned long long)x, (unsigned long long)got, (unsigned long long)want);
+}
+/* MEMOP: rax = x, rdi = address of the memory operand; leaves rax, flags, and 8 bytes at (rdi) to compare.
+ * The reference copy sits at ref[] (always the same page), the tested one at pg+off. */
+#define MEMOP(NAME, MEMI, REFI, FM)                                                                            \
+static void NAME(void)                                                                                         \
+{                                                                                                              \
+	for (unsigned rep = 0; rep < 3; rep++)                                                                 \
+	for (unsigned i = 0; i < NO; i++)                                                                      \
+	for (unsigned j = 0; j < NV; j++) {                                                                    \
+		u64 off = offs[i], x = vals[j], r1, r2, f1, f2, m1 = 0;                                        \
+		unsigned char *p = pg + off;                                                                   \
+		memcpy(ref, p, 32);                                                                            \
+		asm volatile("mov %2,%%rdi\n\t mov %3,%%rax\n\t " MEMI "\n\t pushfq\n\t pop %1\n\t mov %%rax,%0" \
+			     : "=&r"(r1), "=&r"(f1) : "r"(p), "r"(x)  \
+			     : "rax", "rcx", "rdx", "rdi", "cc", "memory");                                    \
+		memcpy(after1, p, 32);                                                                         \
+		memcpy(p, ref, 32);                                                                            \
+		memcpy(ref + 64, ref, 32);                                                                     \
+		asm volatile("mov %2,%%rdi\n\t mov %3,%%rax\n\t " REFI "\n\t pushfq\n\t pop %1\n\t mov %%rax,%0" \
+			     : "=&r"(r2), "=&r"(f2) : "r"(ref + 64), "r"(x) \
+			     : "rax", "rcx", "rdx", "rdi", "cc", "memory");                                    \
+		m1 = memcmp(after1, ref + 64, 32) != 0;                                                        \
+		checks++;                                                                                      \
+		if (r1 != r2) bad_mem(#NAME " rax", off, x, r1, r2);                                           \
+		else if (m1) bad_mem(#NAME " mem", off, x, *(u64 *)after1, *(u64 *)(ref + 64));                                      \
+		else if (((f1 ^ f2) & (FM)) != 0) bad_mem(#NAME " flags", off, x, f1 & (FM), f2 & (FM));       \
+	}                                                                                                      \
+}
+#define NOAF (ALL & ~AF)
+MEMOP(m_ld64, "mov (%%rdi),%%rax", "mov (%%rdi),%%rax", 0)
+MEMOP(m_ld32, "mov (%%rdi),%%eax", "mov (%%rdi),%%eax", 0)
+MEMOP(m_ld64d, "mov 8(%%rdi),%%rax", "mov 8(%%rdi),%%rax", 0)
+MEMOP(m_ldidx, "mov $3,%%rcx\n\t mov -8(%%rdi,%%rcx,4),%%eax", "mov $3,%%rcx\n\t mov -8(%%rdi,%%rcx,4),%%eax", 0)
+MEMOP(m_st64, "mov %%rax,(%%rdi)", "mov %%rax,(%%rdi)", 0)
+MEMOP(m_st32, "mov %%eax,4(%%rdi)", "mov %%eax,4(%%rdi)", 0)
+MEMOP(m_sti64, "movq $-7,(%%rdi)", "movq $-7,(%%rdi)", 0)
+MEMOP(m_sti32, "movl $0x12345678,(%%rdi)", "movl $0x12345678,(%%rdi)", 0)
+MEMOP(m_add_rm, "add (%%rdi),%%rax", "mov (%%rdi),%%rcx\n\t add %%rcx,%%rax", ALL)
+MEMOP(m_add32_rm, "add (%%rdi),%%eax", "mov (%%rdi),%%ecx\n\t add %%ecx,%%eax", ALL)
+MEMOP(m_sub_rm, "sub (%%rdi),%%rax", "mov (%%rdi),%%rcx\n\t sub %%rcx,%%rax", ALL)
+MEMOP(m_cmp_rm, "cmp (%%rdi),%%rax", "mov (%%rdi),%%rcx\n\t cmp %%rcx,%%rax", ALL)
+MEMOP(m_and_rm, "and (%%rdi),%%eax", "mov (%%rdi),%%ecx\n\t and %%ecx,%%eax", NOAF)
+MEMOP(m_xor_rm, "xor 8(%%rdi),%%rax", "mov 8(%%rdi),%%rcx\n\t xor %%rcx,%%rax", NOAF)
+MEMOP(m_or_rm, "or (%%rdi),%%rax", "mov (%%rdi),%%rcx\n\t or %%rcx,%%rax", NOAF)
+MEMOP(m_add_mr, "add %%rax,(%%rdi)", "mov (%%rdi),%%rcx\n\t add %%rax,%%rcx\n\t mov %%rcx,(%%rdi)", ALL)
+MEMOP(m_add32_mr, "add %%eax,(%%rdi)", "mov (%%rdi),%%ecx\n\t add %%eax,%%ecx\n\t mov %%ecx,(%%rdi)", ALL)
+MEMOP(m_sub_mr, "sub %%rax,(%%rdi)", "mov (%%rdi),%%rcx\n\t sub %%rax,%%rcx\n\t mov %%rcx,(%%rdi)", ALL)
+MEMOP(m_cmp_mr, "cmp %%rax,(%%rdi)", "mov (%%rdi),%%rcx\n\t cmp %%rax,%%rcx", ALL)
+MEMOP(m_cmp32_mr, "cmp %%eax,(%%rdi)", "mov (%%rdi),%%ecx\n\t cmp %%eax,%%ecx", ALL)
+MEMOP(m_and_mr, "and %%eax,(%%rdi)", "mov (%%rdi),%%ecx\n\t and %%eax,%%ecx\n\t mov %%ecx,(%%rdi)", NOAF)
+MEMOP(m_xor_mr, "xor %%rax,(%%rdi)", "mov (%%rdi),%%rcx\n\t xor %%rax,%%rcx\n\t mov %%rcx,(%%rdi)", NOAF)
+MEMOP(m_or_mr, "or %%eax,(%%rdi)", "mov (%%rdi),%%ecx\n\t or %%eax,%%ecx\n\t mov %%ecx,(%%rdi)", NOAF)
+MEMOP(m_addi8, "addq $-3,(%%rdi)", "mov (%%rdi),%%rcx\n\t add $-3,%%rcx\n\t mov %%rcx,(%%rdi)", ALL)
+MEMOP(m_addi32, "addl $0x12345678,(%%rdi)", "mov (%%rdi),%%ecx\n\t add $0x12345678,%%ecx\n\t mov %%ecx,(%%rdi)", ALL)
+MEMOP(m_cmpi8, "cmpq $5,(%%rdi)", "mov (%%rdi),%%rcx\n\t cmp $5,%%rcx", ALL)
+MEMOP(m_cmpi32, "cmpl $-0x1234567,(%%rdi)", "mov (%%rdi),%%ecx\n\t cmp $-0x1234567,%%ecx", ALL)
+MEMOP(m_subi8, "subl $100,(%%rdi)", "mov (%%rdi),%%ecx\n\t sub $100,%%ecx\n\t mov %%ecx,(%%rdi)", ALL)
+MEMOP(m_andi32, "andq $0x7fff0000,(%%rdi)", "mov (%%rdi),%%rcx\n\t and $0x7fff0000,%%rcx\n\t mov %%rcx,(%%rdi)", NOAF)
+MEMOP(m_test_mr, "test %%rax,(%%rdi)", "mov (%%rdi),%%rcx\n\t test %%rax,%%rcx", NOAF)
+MEMOP(m_test32_mr, "test %%eax,(%%rdi)", "mov (%%rdi),%%ecx\n\t test %%eax,%%ecx", NOAF)
+MEMOP(m_testi32, "testl $0x80000000,(%%rdi)", "mov (%%rdi),%%ecx\n\t test $0x80000000,%%ecx", NOAF)
+MEMOP(m_testi64, "testq $0xff,(%%rdi)", "mov (%%rdi),%%rcx\n\t test $0xff,%%rcx", NOAF)
+
+MEMOP(m_r9, "mov %%rdi,%%r9\n\t mov 4(%%r9),%%r10\n\t mov %%r10,%%rax", "mov 4(%%rdi),%%rax", 0)
+MEMOP(m_sib, "mov %%rdi,%%rdx\n\t mov $2,%%rcx\n\t add 6(%%rdx,%%rcx,8),%%rax", "mov 22(%%rdi),%%rcx\n\t add %%rcx,%%rax", ALL)
+
+/* the stack: -mno-red-zone is required (push/pop below rsp) */
+static u64 stk_push_pop(u64 x)
+{
+	u64 r;
+	asm volatile("mov %1,%%rax\n\t push %%rax\n\t push $-5\n\t push $0x12345\n\t pop %%rcx\n\t pop %%rdx\n\t pop %%r8\n\t"
+		     "add %%rcx,%%rdx\n\t add %%rdx,%%r8\n\t mov %%r8,%0"
+		     : "=&r"(r) : "r"(x) : "rax", "rcx", "rdx", "r8", "cc", "memory");
+	return r;
+}
+static u64 stk_rsp(u64 x)
+{
+	u64 r;  /* push rsp stores the old rsp; pop rsp loads rsp from the stack */
+	asm volatile("mov %%rsp,%%rdx\n\t push %%rsp\n\t pop %%rax\n\t sub %%rdx,%%rax\n\t mov %%rax,%0\n\t"
+		     "push %%rdx\n\t pop %%rsp\n\t mov %%rsp,%%rcx\n\t cmp %%rcx,%%rdx\n\t sete %%al\n\t movzbl %%al,%%eax\n\t add %%rax,%0"
+		     : "=&r"(r) : "r"(x) : "rax", "rcx", "rdx", "cc", "memory");
+	(void)x;
+	return r;
+}
+static u64 stk_call(u64 x)
+{
+	u64 r;
+	asm volatile("mov %1,%%rax\n\t call 1f\n\t add $7,%%rax\n\t jmp 2f\n"
+		     "1:\n\t add $100,%%rax\n\t call 3f\n\t ret\n"
+		     "3:\n\t add $1000,%%rax\n\t ret\n"
+		     "2:\n\t mov %%rax,%0"
+		     : "=&r"(r) : "r"(x) : "rax", "cc", "memory");
+	return r;
+}
+static u64 stk_callr(u64 x)
+{
+	u64 r;
+	asm volatile("mov %1,%%rax\n\t lea 1f(%%rip),%%rcx\n\t call *%%rcx\n\t add $7,%%rax\n\t jmp 2f\n"
+		     "1:\n\t add $100,%%rax\n\t ret\n"
+		     "2:\n\t lea 3f(%%rip),%%rdx\n\t jmp *%%rdx\n\t mov $0,%%rax\n"
+		     "3:\n\t mov %%rax,%0"
+		     : "=&r"(r) : "r"(x) : "rax", "rcx", "rdx", "cc", "memory");
+	return r;
+}
+static u64 stk_pushret(u64 x)
+{
+	u64 r;  /* ret to an address that was pushed */
+	asm volatile("mov %1,%%rax\n\t lea 1f(%%rip),%%rcx\n\t push %%rcx\n\t ret\n\t mov $0,%%rax\n"
+		     "1:\n\t add $9,%%rax\n\t mov %%rax,%0"
+		     : "=&r"(r) : "r"(x) : "rax", "rcx", "cc", "memory");
+	return r;
+}
+static void check_stack(void)
+{
+	for (unsigned rep = 0; rep < 5; rep++)
+	for (unsigned i = 0; i < NV; i++) {
+		u64 x = vals[i], got, want;
+		got = stk_push_pop(x); want = x + (u64)-5 + 0x12345; checks++;
+		if (got != want) bad_mem("push_pop", 0, x, got, want);
+		got = stk_rsp(x); want = 1; checks++;
+		if (got != want) bad_mem("push_pop_rsp", 0, x, got, want);
+		got = stk_call(x); want = x + 1107; checks++;
+		if (got != want) bad_mem("call_ret", 0, x, got, want);
+		got = stk_callr(x); want = x + 107; checks++;
+		if (got != want) bad_mem("call_reg_jmp_reg", 0, x, got, want);
+		got = stk_pushret(x); want = x + 9; checks++;
+		if (got != want) bad_mem("push_ret", 0, x, got, want);
+	}
+}
+#define RUNM(N) N()
+
 int main(void)
 {
+	fillpg();
 	RUN(add, 0); RUN(or, 1); RUN(and, 2); RUN(sub, 3); RUN(xor, 4); RUN(cmp, 5); RUN(test, 6);
 	RUN(add9, 0); RUN(sub9, 3); RUN(xor9, 4); RUN(cmp9, 5); RUN(and9, 2);
 	RUNI(addi8, 0, -5); RUNI(addi32, 0, 0x12345678); RUNI(subi8, 3, 3); RUNI(subi32, 3, -0x1234567);
@@ -327,6 +475,12 @@ int main(void)
 	CJ(be, 6, 64, 1); CJ(a, 7, 64, 1); CJ(s, 8, 64, 1); CJ(ns, 9, 64, 1); CJ(l, 12, 64, 1); CJ(ge, 13, 64, 1);
 	CJ(le, 14, 64, 1); CJ(g, 15, 64, 1); CJ(p, 10, 64, 0); CJ(np, 11, 64, 0); CJ(p32, 10, 32, 2);
 	CJ(np32, 11, 32, 3); CJ(l32, 12, 32, 1); CJ(a32, 7, 32, 0); CJ(o32, 0, 32, 0);
+	m_ld64(); m_ld32(); m_ld64d(); m_ldidx(); m_st64(); m_st32(); m_sti64(); m_sti32();
+	m_add_rm(); m_add32_rm(); m_sub_rm(); m_cmp_rm(); m_and_rm(); m_xor_rm(); m_or_rm();
+	m_add_mr(); m_add32_mr(); m_sub_mr(); m_cmp_mr(); m_cmp32_mr(); m_and_mr(); m_xor_mr(); m_or_mr();
+	m_addi8(); m_addi32(); m_cmpi8(); m_cmpi32(); m_subi8(); m_andi32();
+	m_test_mr(); m_test32_mr(); m_testi32(); m_testi64(); m_r9(); m_sib();
+	check_stack();
 	printf(fails ? "FAIL (%d of %d checks)\n" : "PASS (%d checks)\n", fails ? fails : checks, checks);
 	return !!fails;
 }

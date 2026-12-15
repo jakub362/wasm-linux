@@ -92,6 +92,24 @@ Measured (`x86bench`: integer loop, sieve, fib), same results in all three modes
 |---|---|---|
 | 1573 ms | 797 ms (2.0x) | 415 ms (3.8x) |
 
-Next: memory operands (load/store through Blink's page table with a fast path for the common case),
-`push/pop/call/ret`, shifts and `imul`, keeping registers in Wasm locals across a path, and chaining paths
-(loops) without returning to the dispatch loop.
+### Memory operands and the stack
+
+`mov`, ALU, `cmp`/`test` with a memory operand (base, index, scale, displacement, rip-relative; 32 and 64
+bits), `push`/`pop` (register and immediate), `call rel`, `call reg`, `ret` and `jmp reg` are translated too.
+Blink on Wasm has no linear mapping, so the translated code does what `FindPageTableEntry` does: it looks
+the page up in `m->tlb`, checks that the entry is valid, user, host-backed, resolved and (for writes) writable,
+that the access does not cross a page and that the TLB was not invalidated, and then reads or writes the host
+page through `g_hostpages`. Anything else (TLB miss, page crossing, `fs`/`gs`, 16-bit operands) takes the
+`else` branch, which calls the interpreter's own implementation of that instruction, so faults and TLB
+fills behave exactly as before. `BLINK_WASMJIT_MEM=0` turns this part off.
+
+`x86jit` now also compares every memory form with the equivalent load / register op / store sequence at 16
+offsets including page-crossing ones (85876 checks, native and under Blink in all modes: pass), and runs
+push/pop/call/ret, `push rsp`/`pop rsp`, `call *reg` and `push; ret` tests.
+
+| interpreter | path JIT, calls only | inline registers | inline + memory + stack |
+|---|---|---|---|
+| 2314 ms | - | 708 ms (3.3x) | 511 ms (4.5x) |
+
+Next: shifts and `imul`, 8/16-bit and `movzx`/`movsx`, keeping registers in Wasm locals across a path, and
+chaining paths (loops) without returning to the dispatch loop.
