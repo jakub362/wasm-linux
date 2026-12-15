@@ -11,13 +11,19 @@ run instead in the Blink emulator, with a path JIT (docs/JIT.md).
 - Dynamic glibc programs work under Blink (checked 2026-12-15 with Debian's `echo`: `/lib64/ld-linux-x86-64.so.2`
   from the package, libraries in `/usr/lib/x86_64-linux-gnu`).
 
-## Firefox (recipes/firefox): status 2026-12-15
+## Firefox (recipes/firefox): status 2026-12-15 (evening)
 
-Installs (`pkg install firefox`, ~150 MiB) and starts, then stops at once:
+`pkg install firefox` (~150 MiB) and `firefox-esr --version` ("Mozilla Firefox 153.5.1esr") work. Fixed today:
 
-1. "The futex facility returned an unexpected error code": glibc threads need futex(2), which Blink only has when it
-   is built with threads (`--disable-threads` in recipes/blink today). Next: build Blink with threads, fork and
-   sockets on Wasm Linux (host pthreads and clone are there now), and test with a small multithreaded x86 program.
-2. "Illegal instruction": Firefox's startup code probably uses an instruction Blink does not emulate (AVX, BMI, ...);
-   find which one (`blink -s`/the fault address) and either emulate it or set `GLIBC_TUNABLES=glibc.cpu.hwcaps=...`.
+1. futex/threads: Blink is built with threads, fork and sockets (recipes/blink 1.7.0-git, `WL_FORK=1`). The path JIT
+   keeps a table per thread (a compiled function lives in the function table of the Wasm instance that made it;
+   a shared table segfaulted) and a spin lock around recording/compiling. Tested with a pthread + fork x86 program.
+2. "Couldn't load XPCOM": `/proc/self/exe` was `/usr/bin/blink`; `readlink` now returns the emulated program.
+3. libselinux1 added to debs.lock (libmozgtk needs it).
+4. The earlier "Illegal instruction" did not come back.
+
+Open: `firefox-esr --headless --screenshot x.png about:blank` ends with a segfault of the Blink process (or "Killed"),
+no output beyond the headless banner; Blink is built without logging (`-s -L` writes nothing), so the next step is a
+debug build of Blink (or a Wasm trap trace from the worker) to see which process dies and where. Fork children copy
+the whole 183 MiB libxul mapping (private copies of file mappings) and Firefox forks a lot, so memory is a suspect.
 3. Display: Wayland (`MOZ_ENABLE_WAYLAND=1`) against KWin; GTK3 under emulation, not tried yet.
