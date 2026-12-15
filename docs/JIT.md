@@ -113,5 +113,8 @@ push/pop/call/ret, `push rsp`/`pop rsp`, `call *reg` and `push; ret` tests.
 
 `shl`/`shr`/`sar` by an immediate or 1 (32/64 bit, register form; flags exactly as `alu.c`, including its OF for counts above 1) and `movzx`/`movsx` from 8/16 bits (register and memory) are inline too; `x86jit` is at 96208 checks. Not yet: shifts by `cl`, rotates, `imul`, `div`, 8/16-bit ALU.
 
-Next: `imul`, shifts by `cl`, keeping registers in Wasm locals across a path, and
-chaining paths (loops) without returning to the dispatch loop.
+A path whose last branch goes back to its own start now loops inside Wasm (at most 64 rounds per entry, and only
+while `m->attention` and `m->invalidated` are clear; `BLINK_WASMJIT_LOOP=0` disables it). Gain on `x86bench` is small
+(about 6%): the dispatch is not the main cost any more, the loads and stores of registers and flags are.
+
+Next: keeping registers and flags in Wasm locals across a path (the real remaining cost), `imul`, shifts by `cl`.

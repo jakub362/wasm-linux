@@ -64,10 +64,10 @@ index 749c565..be7b864 100644
    m->opcache->codevirt = 0;
 diff --git a/blink/wasmjit.c b/blink/wasmjit.c
 new file mode 100644
-index 0000000..30262db
+index 0000000..1f9eee5
 --- /dev/null
 +++ b/blink/wasmjit.c
-@@ -0,0 +1,844 @@
+@@ -0,0 +1,855 @@
 +// Path JIT for the Wasm host (Wasm Linux). Blink's own JIT emits x86-64/aarch64 machine code; here a hot run of
 +// guest instructions becomes a Wasm module with one function, loaded with wl_module_load() (docs/JIT.md in
 +// the wasm-linux repository). For each instruction the function does what JitlessDispatch does: advance ip,
@@ -120,7 +120,7 @@ index 0000000..30262db
 +} rec;
 +static int g_paths;
 +static int g_enabled = -1, g_inline = 1;
-+static bool g_mem = true;
++static bool g_mem = true, g_loop = true;
 +static unsigned long g_runs, g_ops_run, g_failed;
 +
 +static void PrintStats(void) {
@@ -136,6 +136,8 @@ index 0000000..30262db
 +    g_inline = !(e && *e == '0');
 +    e = getenv("BLINK_WASMJIT_MEM");
 +    g_mem = !(e && *e == '0') && !HasLinearMapping();
++    e = getenv("BLINK_WASMJIT_LOOP");
++    g_loop = !(e && *e == '0');
 +    if (getenv("BLINK_WASMJIT_STATS")) atexit(PrintStats);
 +  }
 +  return g_enabled;
@@ -194,7 +196,7 @@ index 0000000..30262db
 +// formulas as blink/alu.c, so the results are identical to the interpreter's.
 +// Wasm locals: 0 = machine (i32); 1 = x, 2 = y, 3 = z, 4 = scratch, 5 = guest address, 6 = TLB entry (i64);
 +// 7 = flags, 8 = TLB slot / host address (i32).
-+enum { LM = 0, LX = 1, LY = 2, LZ = 3, LT = 4, LE = 5, LN = 6, LF = 7, LH = 8 };
++enum { LM = 0, LX = 1, LY = 2, LZ = 3, LT = 4, LE = 5, LN = 6, LF = 7, LH = 8, LC = 9 };  // LC: loop counter (i32)
 +
 +static void LGet(struct Buf *c, int i) { B(c, 0x20), B(c, i); }
 +static void LSet(struct Buf *c, int i) { B(c, 0x21), B(c, i); }
@@ -773,8 +775,9 @@ index 0000000..30262db
 +  struct Buf out = {g_out, 0}, c = {g_body, 0}, s = {g_tmp, 0};
 +  B(&c, 2);  // locals: 6 x i64 (see the enum), 2 x i32
 +  B(&c, 6), B(&c, 0x7e);
-+  B(&c, 2), B(&c, 0x7f);
++  B(&c, 3), B(&c, 0x7f);
 +  int pending = 0;
++  B(&c, 0x03), B(&c, 0x40);  // loop: a path that jumps back to its own start repeats in Wasm
 +  for (i = 0; i < rec.n; i++) {
 +    struct Op *o = &rec.ops[i];
 +    if (g_inline && Inline(&c, o, &pending)) continue;
@@ -782,6 +785,14 @@ index 0000000..30262db
 +    EmitCall(&c, o);
 +  }
 +  FlushIp(&c, &pending, 0);
++  if (g_loop) {  // repeat while ip == start, nothing is pending or invalidated, fewer than 64 times
++    LGet(&c, LC), I32(&c, 1), B(&c, 0x6a), B(&c, 0x22), B(&c, LC), I32(&c, 64), B(&c, 0x49);
++    LGet(&c, LM), B(&c, 0x29), MemArg(&c, offsetof(struct Machine, ip)), I64(&c, (i64)rec.start), B(&c, 0x51), B(&c, 0x71);
++    LGet(&c, LM), B(&c, 0x2d), MemArg(&c, offsetof(struct Machine, invalidated)), B(&c, 0x45), B(&c, 0x71);
++    LGet(&c, LM), B(&c, 0x2d), MemArg(&c, offsetof(struct Machine, attention)), B(&c, 0x45), B(&c, 0x71);
++    B(&c, 0x0d), B(&c, 0);  // br_if 0
++  }
++  B(&c, 0x0b);  // end of the loop
 +  B(&c, 0x0b);  // end of the function
 +
 +  Bytes(&out, "\0asm\1\0\0\0", 8);
