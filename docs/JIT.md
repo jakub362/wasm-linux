@@ -111,5 +111,7 @@ push/pop/call/ret, `push rsp`/`pop rsp`, `call *reg` and `push; ret` tests.
 |---|---|---|---|
 | 2314 ms | - | 708 ms (3.3x) | 511 ms (4.5x) |
 
-Next: shifts and `imul`, 8/16-bit and `movzx`/`movsx`, keeping registers in Wasm locals across a path, and
+`shl`/`shr`/`sar` by an immediate or 1 (32/64 bit, register form; flags exactly as `alu.c`, including its OF for counts above 1) and `movzx`/`movsx` from 8/16 bits (register and memory) are inline too; `x86jit` is at 96208 checks. Not yet: shifts by `cl`, rotates, `imul`, `div`, 8/16-bit ALU.
+
+Next: `imul`, shifts by `cl`, keeping registers in Wasm locals across a path, and
 chaining paths (loops) without returning to the dispatch loop.

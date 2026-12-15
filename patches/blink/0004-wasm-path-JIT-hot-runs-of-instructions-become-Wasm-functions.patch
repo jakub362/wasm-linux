@@ -64,10 +64,10 @@ index 749c565..be7b864 100644
    m->opcache->codevirt = 0;
 diff --git a/blink/wasmjit.c b/blink/wasmjit.c
 new file mode 100644
-index 0000000..53d520f
+index 0000000..30262db
 --- /dev/null
 +++ b/blink/wasmjit.c
-@@ -0,0 +1,794 @@
+@@ -0,0 +1,844 @@
 +// Path JIT for the Wasm host (Wasm Linux). Blink's own JIT emits x86-64/aarch64 machine code; here a hot run of
 +// guest instructions becomes a Wasm module with one function, loaded with wl_module_load() (docs/JIT.md in
 +// the wasm-linux repository). For each instruction the function does what JitlessDispatch does: advance ip,
@@ -282,6 +282,10 @@ index 0000000..53d520f
 +      }
 +      SignOf(c, LT, bits), ShlI(c, FLAGS_OF), Or(c);
 +      break;
++    case 5:  // shifts: cf in LN, of in bit 0 of LT, af = 0
++      LGet(c, LN), ShlI(c, FLAGS_CF), Or(c);
++      LGet(c, LT), I64(c, 1), B(c, 0x83), ShlI(c, FLAGS_OF), Or(c);
++      break;
 +    default:  // logic: cf = of = af = 0
 +      break;
 +  }
@@ -416,9 +420,10 @@ index 0000000..53d520f
 +  u64 rde = o->rde;
 +  int opc = Mopcode(rde), ll = RegLog2(rde), bits = ll == 3 ? 64 : 32, t = 0, rm = RexbRm(rde), reg = RexrReg(rde);
 +  int kind;  // what to do with the memory operand
-+  bool write = false, stack = false;
++  bool write = false, stack = false, mxs = false;
++  int mxn = 0;
 +  u64 next = o->pc + o->oplen;
-+  enum { MOVLOAD, MOVSTORE, MOVSTOREI, ALUR, ALUM, ALUI, TESTM, TESTI, PUSH, PUSHI, POP, CALL, RET, CALLR };
++  enum { MOVX, MOVLOAD, MOVSTORE, MOVSTOREI, ALUR, ALUM, ALUI, TESTM, TESTI, PUSH, PUSHI, POP, CALL, RET, CALLR };
 +  if (!g_mem || o->oplen == 0) return false;
 +  if (opc < 0x40) {
 +    int low = opc & 7;
@@ -441,6 +446,10 @@ index 0000000..53d520f
 +        break;
 +      case 0x089: if (ll < 2 || !EAOk(rde)) return false; kind = MOVSTORE, write = true; break;
 +      case 0x08b: if (ll < 2 || !EAOk(rde)) return false; kind = MOVLOAD; break;
++      case 0x1b6: case 0x1b7: case 0x1be: case 0x1bf:  // movzx / movsx from memory
++        if (ll < 2 || !EAOk(rde)) return false;
++        kind = MOVX, mxn = (opc & 1) ? 2 : 1, mxs = opc >= 0x1be;
++        break;
 +      case 0x0c7:
 +        if (ll < 2 || ModrmReg(rde) || !EAOk(rde)) return false;
 +        kind = MOVSTOREI, write = true;
@@ -484,10 +493,16 @@ index 0000000..53d520f
 +    EmitEA(c, o);
 +    LSet(c, LE);
 +  }
-+  EmitCheck(c, bits == 64 || stack ? 8 : 4, write);
++  EmitCheck(c, kind == MOVX ? mxn : bits == 64 || stack ? 8 : 4, write);
 +  B(c, 0x04), B(c, 0x40);  // if (fast)
 +  EmitHost(c);
 +  switch (kind) {
++    case MOVX:
++      LGet(c, LH);
++      B(c, mxn == 1 ? (mxs ? 0x30 : 0x31) : (mxs ? 0x32 : 0x33)), MemArg(c, 0);
++      if (mxs) Mask(c, bits);
++      LSet(c, LZ), StoreRegFrom(c, reg, LZ);
++      break;
 +    case MOVLOAD:
 +      HostLoad(c, bits), LSet(c, LZ), StoreRegFrom(c, reg, LZ);
 +      break;
@@ -576,6 +591,41 @@ index 0000000..53d520f
 +  }
 +  if (opc == 0x090) {  // nop (not xchg r8, rax and not pause)
 +    if (Rexb(rde)) return false;
++    *pending += o->oplen;
++    return true;
++  }
++  if ((opc == 0x1b6 || opc == 0x1b7 || opc == 0x1be || opc == 0x1bf) && ll >= 2 && IsModrmRegister(rde)) {
++    bool sg = opc >= 0x1be, w16 = opc & 1;  // movzx/movsx Gv, Eb/Ew
++    if (!w16 && !Rex(rde) && rm >= 4) return false;  // ah, ch, dh, bh
++    LoadReg(c, rm, 64);
++    if (sg) B(c, w16 ? 0xc3 : 0xc2), Mask(c, bits);  // i64.extend16_s / extend8_s
++    else I64(c, w16 ? 0xffff : 0xff), B(c, 0x83);
++    LSet(c, LZ), StoreRegFrom(c, reg, LZ);
++    *pending += o->oplen;
++    return true;
++  }
++  if ((opc == 0x0c1 || opc == 0x0d1) && ll >= 2 && IsModrmRegister(rde)) {  // shl/shr/sar Ev,Ib / 1
++    int k = ModrmReg(rde), n = (opc == 0x0d1 ? 1 : o->uimm0) & (bits - 1);
++    if (!n || (k != 4 && k != 5 && k != 6 && k != 7)) return false;
++    LoadReg(c, rm, bits), LSet(c, LX);
++    if (k == 5) {  // shr
++      LGet(c, LX), I64(c, n), B(c, 0x88), LSet(c, LZ);
++      LGet(c, LX), I64(c, n - 1), B(c, 0x88), I64(c, 1), B(c, 0x83), LSet(c, LN);
++      LGet(c, LZ), ShlI(c, 1), LGet(c, LZ), B(c, 0x85), I64(c, bits - 1), B(c, 0x88), LSet(c, LT);
++    } else if (k == 7) {  // sar
++      LGet(c, LX);
++      if (bits == 32) B(c, 0xc4);
++      LSet(c, LY);
++      LGet(c, LY), I64(c, n), B(c, 0x87), Mask(c, bits), LSet(c, LZ);
++      LGet(c, LY), I64(c, n - 1), B(c, 0x87), I64(c, 1), B(c, 0x83), LSet(c, LN);
++      I64(c, 0), LSet(c, LT);
++    } else {  // shl
++      LGet(c, LX), I64(c, n), B(c, 0x86), Mask(c, bits), LSet(c, LZ);
++      LGet(c, LX), I64(c, bits - n), B(c, 0x88), I64(c, 1), B(c, 0x83), LSet(c, LN);
++      LGet(c, LZ), I64(c, bits - 1), B(c, 0x88), LGet(c, LN), B(c, 0x85), LSet(c, LT);
++    }
++    SetFlags(c, 5, bits);
++    StoreRegFrom(c, rm, LZ);
 +    *pending += o->oplen;
 +    return true;
 +  }

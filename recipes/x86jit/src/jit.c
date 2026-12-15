@@ -388,6 +388,66 @@ MEMOP(m_testi64, "testq $0xff,(%%rdi)", "mov (%%rdi),%%rcx\n\t test $0xff,%%rcx"
 
 MEMOP(m_r9, "mov %%rdi,%%r9\n\t mov 4(%%r9),%%r10\n\t mov %%r10,%%rax", "mov 4(%%rdi),%%rax", 0)
 MEMOP(m_sib, "mov %%rdi,%%rdx\n\t mov $2,%%rcx\n\t add 6(%%rdx,%%rcx,8),%%rax", "mov 22(%%rdi),%%rcx\n\t add %%rcx,%%rax", ALL)
+MEMOP(m_movzxb, "movzbl (%%rdi),%%eax", "mov (%%rdi),%%eax\n\t and $0xff,%%eax", 0)
+MEMOP(m_movzxw64, "movzwq (%%rdi),%%rax", "mov (%%rdi),%%rax\n\t and $0xffff,%%rax", 0)
+MEMOP(m_movsxb32, "movsbl (%%rdi),%%eax", "movsbl (%%rdi),%%eax", 0)
+MEMOP(m_movsxb64, "movsbq 1(%%rdi),%%rax", "movsbq 1(%%rdi),%%rax", 0)
+MEMOP(m_movsxw32, "movswl (%%rdi),%%eax", "movswl (%%rdi),%%eax", 0)
+MEMOP(m_movsxw64, "movswq (%%rdi),%%rax", "movswq (%%rdi),%%rax", 0)
+
+/* ---- shifts by an immediate, movzx / movsx ---- */
+#define SHIFT(NAME, INSN, KIND, N, BITS)                                                                       \
+static void NAME(void)                                                                                         \
+{                                                                                                              \
+	for (unsigned rep = 0; rep < 3; rep++)                                                                 \
+	for (unsigned j = 0; j < NV; j++) {                                                                    \
+		u64 x = vals[j], got, fl, mk = BITS == 64 ? ~0ull : 0xffffffffull, xm = x & mk, z, cf;         \
+		int64_t sx = BITS == 64 ? (int64_t)x : (int64_t)(int32_t)x;                                    \
+		unsigned want;                                                                                 \
+		asm volatile("mov %2,%%rax\n\t " INSN "\n\t pushfq\n\t pop %1\n\t mov %%rax,%0"                \
+			     : "=&r"(got), "=&r"(fl) : "r"(x) : "rax", "cc");                                  \
+		if (KIND == 0) { z = (xm << N) & mk; cf = (xm >> (BITS - N)) & 1; }                            \
+		else if (KIND == 1) { z = xm >> N; cf = (xm >> (N - 1)) & 1; }                                 \
+		else { z = (u64)(sx >> N) & mk; cf = (u64)(sx >> (N - 1)) & 1; }                               \
+		want = (unsigned)cf | par(z) * PF | (z == 0) * ZF | (unsigned)((z >> (BITS - 1)) & 1) * SF;    \
+		checks++;                                                                                      \
+		if (got != z) bad_mem(#NAME " result", N, x, got, z);                                          \
+		else if (((fl ^ want) & (CF | PF | ZF | SF)) != 0) bad_mem(#NAME " flags", N, x, fl & ALL, want); \
+		else if (N == 1 && KIND != 2) {                                                                \
+			unsigned of = KIND == 0 ? (unsigned)(((z >> (BITS - 1)) & 1) ^ cf)                     \
+					       : (unsigned)(((xm >> (BITS - 1)) & 1));                         \
+			if (((fl >> 11) & 1) != of) bad_mem(#NAME " of", N, x, (fl >> 11) & 1, of);            \
+		}                                                                                              \
+	}                                                                                                      \
+}
+SHIFT(shl64_1, "shl $1,%%rax", 0, 1, 64) SHIFT(shl64_5, "shl $5,%%rax", 0, 5, 64) SHIFT(shl64_63, "shl $63,%%rax", 0, 63, 64)
+SHIFT(shl32_1, "shl $1,%%eax", 0, 1, 32) SHIFT(shl32_7, "shl $7,%%eax", 0, 7, 32) SHIFT(shl32_31, "shl $31,%%eax", 0, 31, 32)
+SHIFT(shr64_1, "shr $1,%%rax", 1, 1, 64) SHIFT(shr64_9, "shr $9,%%rax", 1, 9, 64) SHIFT(shr64_63, "shr $63,%%rax", 1, 63, 64)
+SHIFT(shr32_1, "shr $1,%%eax", 1, 1, 32) SHIFT(shr32_4, "shr $4,%%eax", 1, 4, 32) SHIFT(shr32_31, "shr $31,%%eax", 1, 31, 32)
+SHIFT(sar64_1, "sar $1,%%rax", 2, 1, 64) SHIFT(sar64_12, "sar $12,%%rax", 2, 12, 64) SHIFT(sar64_63, "sar $63,%%rax", 2, 63, 64)
+SHIFT(sar32_1, "sar $1,%%eax", 2, 1, 32) SHIFT(sar32_3, "sar $3,%%eax", 2, 3, 32) SHIFT(sar32_31, "sar $31,%%eax", 2, 31, 32)
+
+#define MOVX(NAME, INSN, EXPR)                                                                                 \
+static void NAME(void)                                                                                         \
+{                                                                                                              \
+	for (unsigned rep = 0; rep < 3; rep++)                                                                 \
+	for (unsigned j = 0; j < NV; j++) {                                                                    \
+		u64 x = vals[j], got, want = (EXPR);                                                           \
+		asm volatile("mov %1,%%rcx\n\t mov %1,%%rsi\n\t mov $0x5555555555555555,%%rax\n\t " INSN "\n\t mov %%rax,%0" \
+			     : "=&r"(got) : "r"(x) : "rax", "rcx", "rsi", "rdx", "cc");                        \
+		checks++;                                                                                      \
+		if (got != want) bad_mem(#NAME, 0, x, got, want);                                              \
+	}                                                                                                      \
+}
+MOVX(movzx_b32, "movzbl %%cl,%%eax", x & 0xff)
+MOVX(movzx_b64, "movzbq %%cl,%%rax", x & 0xff)
+MOVX(movzx_w32, "movzwl %%cx,%%eax", x & 0xffff)
+MOVX(movzx_w64, "movzwq %%cx,%%rax", x & 0xffff)
+MOVX(movsx_b32, "movsbl %%cl,%%eax", (u64)(uint32_t)(int32_t)(int8_t)x)
+MOVX(movsx_b64, "movsbq %%cl,%%rax", (u64)(int64_t)(int8_t)x)
+MOVX(movsx_w32, "movswl %%cx,%%eax", (u64)(uint32_t)(int32_t)(int16_t)x)
+MOVX(movsx_w64, "movswq %%cx,%%rax", (u64)(int64_t)(int16_t)x)
+MOVX(movzx_sil, "movzbl %%sil,%%eax", x & 0xff)
 
 /* the stack: -mno-red-zone is required (push/pop below rsp) */
 static u64 stk_push_pop(u64 x)
@@ -480,6 +540,10 @@ int main(void)
 	m_add_mr(); m_add32_mr(); m_sub_mr(); m_cmp_mr(); m_cmp32_mr(); m_and_mr(); m_xor_mr(); m_or_mr();
 	m_addi8(); m_addi32(); m_cmpi8(); m_cmpi32(); m_subi8(); m_andi32();
 	m_test_mr(); m_test32_mr(); m_testi32(); m_testi64(); m_r9(); m_sib();
+	shl64_1(); shl64_5(); shl64_63(); shl32_1(); shl32_7(); shl32_31(); shr64_1(); shr64_9(); shr64_63();
+	shr32_1(); shr32_4(); shr32_31(); sar64_1(); sar64_12(); sar64_63(); sar32_1(); sar32_3(); sar32_31();
+	movzx_b32(); movzx_b64(); movzx_w32(); movzx_w64(); movsx_b32(); movsx_b64(); movsx_w32(); movsx_w64(); movzx_sil();
+	m_movzxb(); m_movzxw64(); m_movsxb32(); m_movsxb64(); m_movsxw32(); m_movsxw64();
 	check_stack();
 	printf(fails ? "FAIL (%d of %d checks)\n" : "PASS (%d checks)\n", fails ? fails : checks, checks);
 	return !!fails;
