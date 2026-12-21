@@ -1,0 +1,19 @@
+name=gtktest
+version=1.0
+mode=native
+desc="A small GTK 3 app (test of the GTK stack): startwl gtktest"
+depends="gtk3"
+makedepends="gtk3"
+source="local:$recipedir/src"
+
+build() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	export LDFLAGS="-L$WL_GTK/usr/lib $LDFLAGS"
+	export PKG_CONFIG_LIBDIR="$WL_GTK/usr/lib/pkgconfig:$WL_GTK/usr/share/pkgconfig:$PKG_CONFIG_LIBDIR"
+	$CC $CFLAGS $(pkg-config --cflags gtk+-3.0) gtktest.c -c -o gtktest.o &&
+	WL_FPCAST=1 $CXX gtktest.o -o gtktest $LDFLAGS $(pkg-config --static --libs gtk+-3.0)
+}
+
+package() {
+	install -Dm755 gtktest "$pkgdir/usr/bin/gtktest"
+}

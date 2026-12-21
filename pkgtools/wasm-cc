@@ -55,6 +55,19 @@ for a in "$@"; do
 	set -- "$@" "$a"
 done
 
+# pkg-config --static repeats libraries many times. wasm-ld searches an archive wherever it stands in the command
+# line, so once is enough, and twice can load the same object twice ("duplicate symbol"). Keep the first -L and -l.
+seen=" "
+for a in "$@"; do
+	shift
+	case "$a" in
+		-l?*|-L?*)
+			case "$seen" in *" $a "*) continue ;; esac
+			seen="$seen$a " ;;
+	esac
+	set -- "$@" "$a"
+done
+
 link=1
 for a in "$@"; do
 	case "$a" in

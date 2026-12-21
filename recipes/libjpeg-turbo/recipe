@@ -8,7 +8,7 @@ source="https://deb.debian.org/debian/pool/main/libj/libjpeg-turbo/libjpeg-turbo
 
 build() {
 	. "$WL_HOME/pkgtools/gtk-env.sh"
-	wl_gtk_cmake -DCMAKE_SIZEOF_VOID_P=4 -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_SIMD=OFF -DWITH_TURBOJPEG=OFF
+	wl_gtk_cmake -DCMAKE_SIZEOF_VOID_P=4 -DCMAKE_INSTALL_LIBDIR=/usr/lib -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_SIMD=OFF -DWITH_TURBOJPEG=OFF
 }
 
 package() {

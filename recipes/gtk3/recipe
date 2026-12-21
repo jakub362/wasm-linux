@@ -1,0 +1,31 @@
+# GTK stack (docs/GTK.md): staged in $WL_DEPS/gtk, apart from what Qt and KDE use.
+name=gtk3
+version=3.24.49
+kind=lib
+desc="GTK 3 data (settings schemas) for GTK programs"
+depends="fontconfig fonts-dejavu xkb-data"
+makedepends="pango gdk-pixbuf atk wayland wayland-protocols xkbcommon libepoxy mesa"
+source="https://deb.debian.org/debian/pool/main/g/gtk+3.0/gtk+3.0_3.24.49.orig.tar.xz|5ea52c6a28f0e5ecf2e9a3c2facbb30d040b73871fcd5f33cd1317e9018a146e"
+
+build() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	# keep the built-in icons as PNG: to-pixdata needs gdk-pixbuf's tool for the build machine
+	sed -i "s/ preprocess=.'to-pixdata.'//" gtk/gen-gtk-gresources-xml.py
+	# only the libraries: the command line tools don't link (they would need the C++ library too)
+	sed -i '/^gtk_tools = /,/^foreach tool/s/install: true/build_by_default: false/' gtk/meson.build
+	# no loadable modules: programs are single static Wasm modules (printing needs this one built in, later)
+	sed -i 's/shared_module(/static_library(/' modules/printbackends/meson.build modules/input/meson.build
+	wl_gtk_meson -Dx11_backend=false -Dwayland_backend=true -Dbroadway_backend=false -Dprint_backends=file -Dcolord=no \
+		-Dtracker3=false -Dintrospection=false -Dgtk_doc=false -Dman=false -Ddemos=false -Dexamples=false \
+		-Dtests=false -Dinstalled_tests=false -Dcloudproviders=false -Dprofiler=false -Dbuiltin_immodules=all
+}
+
+package() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson_install || return 1
+	# what programs need at run time: settings schemas, compiled
+	mkdir -p "$pkgdir/usr/share/glib-2.0/schemas" "$pkgdir/usr/share/themes"
+	cp "$WL_GTK"/usr/share/glib-2.0/schemas/org.gtk.*.xml "$pkgdir/usr/share/glib-2.0/schemas/"
+	glib-compile-schemas "$pkgdir/usr/share/glib-2.0/schemas" || return 1
+	rm -f "$pkgdir"/usr/share/glib-2.0/schemas/*.xml
+}

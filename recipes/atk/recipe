@@ -1,0 +1,19 @@
+# GTK stack (docs/GTK.md): staged in $WL_DEPS/gtk, apart from what Qt and KDE use.
+name=atk
+version=2.56.2
+kind=lib
+desc="ATK accessibility interfaces (GTK needs them; no accessibility bus)"
+makedepends="glib"
+source="https://deb.debian.org/debian/pool/main/a/at-spi2-core/at-spi2-core_2.56.2.orig.tar.xz|e1b1c9836a8947852f7440c32e23179234c76bd98cd9cc4001f376405f8b783b"
+
+build() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	# libxml2 is only for the tests
+	sed -i "/^libxml_dep = /d" meson.build
+	wl_gtk_meson -Datk_only=true -Dintrospection=disabled -Ddocs=false -Dx11=disabled
+}
+
+package() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson_install
+}

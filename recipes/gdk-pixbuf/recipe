@@ -1,0 +1,19 @@
+# GTK stack (docs/GTK.md): staged in $WL_DEPS/gtk, apart from what Qt and KDE use.
+name=gdk-pixbuf
+version=2.42.12
+kind=lib
+desc="Image loading for GTK (PNG and JPEG built in)"
+makedepends="glib libpng libjpeg-turbo"
+source="https://deb.debian.org/debian/pool/main/g/gdk-pixbuf/gdk-pixbuf_2.42.12+dfsg.orig.tar.xz|2fab7a828f1a017a235cd800cf0b47d83733037bade493337c46ed79e7ef3678"
+
+build() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson -Dbuiltin_loaders=png,jpeg -Dpng=enabled -Djpeg=enabled -Dtiff=disabled -Dgif=disabled -Dothers=disabled \
+		-Dintrospection=disabled -Dgtk_doc=false -Ddocs=false -Dman=false -Dtests=false -Dinstalled_tests=false \
+		-Dgio_sniffing=false -Drelocatable=false
+}
+
+package() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson_install
+}

@@ -1,4 +1,4 @@
-# Firefox built natively for Wasm Linux (stage 1 done, stage 2 in progress)
+# Firefox built natively for Wasm Linux (stages 1 and 2 done, stage 3 next)
 
 Goal: a Firefox that is Wasm code (no emulator), so it runs at Wasm speed. The Debian x86-64 package run by Blink
 (docs/X86-APPS.md) stays as the fallback. Each stage is its own recipe/CI step and gets committed when it works.
@@ -8,8 +8,8 @@ Goal: a Firefox that is Wasm code (no emulator), so it runs at Wasm speed. The D
    Recipe `rust-wasm` (host tool, built once, published as a build tool package).
 2. **Build dependencies as Wasm static libraries.** Firefox carries its own copies of ICU, NSPR, NSS, SQLite, HarfBuzz,
    libpng, libjpeg-turbo, libwebp, libvpx, dav1d and libevent, so what it needs from outside is the GTK3 stack
-   (docs/GTK.md). Done: libpng, libjpeg-turbo, FreeType, Fontconfig, FriBidi, PCRE2, GLib, HarfBuzz, Cairo, Pango
-   (`pangotest` passes in the guest). Next: gdk-pixbuf, ATK, GTK3 (Wayland only).
+   (docs/GTK.md), D-Bus and libffi. Done: everything up to GTK 3.24 on Wayland; `gtktest` opens a window in the guest
+   and takes clicks and typing.
 3. **SpiderMonkey** (js/src) first, as a standalone shell: `--disable-jit` style build (no machine-code JIT on
    Wasm, interpreter + baseline interpreter only). Test: run the shell, run test262 subset. This is also a useful
    deliverable by itself (a JS engine for the guest).
