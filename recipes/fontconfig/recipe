@@ -1,0 +1,22 @@
+# GTK stack (docs/GTK.md): staged in $WL_DEPS/gtk, apart from what Qt and KDE use.
+name=fontconfig
+version=2.15.0
+kind=lib
+desc="Font lookup configuration (for GTK programs)"
+makedepends="freetype expat"
+source="https://deb.debian.org/debian/pool/main/f/fontconfig/fontconfig_2.15.0.orig.tar.xz|63a0658d0e06e0fa886106452b58ef04f21f58202ea02a94c39de0d3335d7c0e"
+
+build() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson -Ddoc=disabled -Dnls=disabled -Dtests=disabled -Dtools=disabled -Dcache-build=disabled \
+		-Ddefault-fonts-dirs=/usr/share/fonts,/usr/lib/fonts
+}
+
+package() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson_install || return 1
+	# what programs need at run time: the configuration (links relative, as fontconfig makes them)
+	mkdir -p "$pkgdir/etc" "$pkgdir/usr/share/fontconfig" "$pkgdir/var/cache/fontconfig"
+	cp -a "$WL_GTK/etc/fonts" "$pkgdir/etc/"
+	cp -a "$WL_GTK/usr/share/fontconfig/conf.avail" "$pkgdir/usr/share/fontconfig/"
+}

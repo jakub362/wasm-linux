@@ -1,0 +1,18 @@
+# GTK stack (docs/GTK.md): staged in $WL_DEPS/gtk, apart from what Qt and KDE use.
+name=harfbuzz
+version=10.2.0
+kind=lib
+desc="Text shaping"
+makedepends="libcxx freetype glib"
+source="https://deb.debian.org/debian/pool/main/h/harfbuzz/harfbuzz_10.2.0.orig.tar.xz|620e3468faec2ea8685d32c46a58469b850ef63040b3565cde05959825b48227"
+
+build() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson -Dglib=enabled -Dgobject=disabled -Dcairo=disabled -Dicu=disabled -Dfreetype=enabled -Dtests=disabled \
+		-Dintrospection=disabled -Ddocs=disabled -Dutilities=disabled -Dbenchmark=disabled
+}
+
+package() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson_install
+}

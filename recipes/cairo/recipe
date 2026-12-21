@@ -1,0 +1,18 @@
+# GTK stack (docs/GTK.md): staged in $WL_DEPS/gtk, apart from what Qt and KDE use.
+name=cairo
+version=1.18.4
+kind=lib
+desc="2D graphics (image surfaces, PNG, FreeType fonts)"
+makedepends="pixman libpng freetype fontconfig glib"
+source="https://deb.debian.org/debian/pool/main/c/cairo/cairo_1.18.4.orig.tar.xz|445ed8208a6e4823de1226a74ca319d3600e83f6369f99b14265006599c32ccb"
+
+build() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson -Dfontconfig=enabled -Dfreetype=enabled -Dpng=enabled -Dzlib=enabled -Dglib=enabled -Dxlib=disabled \
+		-Dxcb=disabled -Dtee=disabled -Dtests=disabled -Dspectre=disabled -Dsymbol-lookup=disabled
+}
+
+package() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson_install
+}

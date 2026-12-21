@@ -29,13 +29,13 @@ log() { printf '\033[1;33m[wasm-linux]\033[0m %s\n' "$*"; }
 
 check_tools() {
 	local missing="" t
-	for t in git cmake ninja meson pkg-config patch python3 gcc g++ make flex bison bc rsync cpio gzip unzip curl; do
+	for t in git cmake ninja meson pkg-config patch python3 gcc g++ make flex bison bc rsync cpio gzip unzip curl gperf glib-compile-resources; do
 		command -v "$t" > /dev/null || missing="$missing $t"
 	done
 	if [ -n "$missing" ]; then
 		echo "Missing build tools:$missing" >&2
-		echo "Fedora:        sudo dnf install -y git cmake ninja-build meson pkgconf-pkg-config patch python3 gcc gcc-c++ make flex bison bc rsync cpio gzip unzip curl expat-devel xkeyboard-config hwdata" >&2
-		echo "Ubuntu/Debian: sudo apt install -y git cmake ninja-build meson pkg-config patch python3 build-essential flex bison bc rsync cpio gzip unzip curl libexpat1-dev xkb-data hwdata" >&2
+		echo "Fedora:        sudo dnf install -y git cmake ninja-build meson pkgconf-pkg-config patch python3 gcc gcc-c++ make flex bison bc rsync cpio gzip unzip curl expat-devel xkeyboard-config hwdata gperf glib2-devel" >&2
+		echo "Ubuntu/Debian: sudo apt install -y git cmake ninja-build meson pkg-config patch python3 build-essential flex bison bc rsync cpio gzip unzip curl libexpat1-dev xkb-data hwdata gperf libglib2.0-dev-bin" >&2
 		echo "(meson 1.4 or newer: pip install --user meson)" >&2
 		exit 1
 	fi

@@ -10,12 +10,18 @@ Target `wasm32-wasm-linux-musl` (`rust/wasm32-wasm-linux-musl.json`): std is bui
 
 - `0001` std: use the unix argument code on this target (the built-in wasm32-wali spec uses WALI args)
 - `0002` core: `c_long` is 32-bit here (musl wasm32 ILP32; WALI uses 64-bit)
-- `libc-0.2.185-wasm-linux.patch`: wasm32 branch of the musl b32 module (generic syscall numbers, `struct stat` of 152 bytes)
-  and no early `-lc` (wasm-cc appends libc after libwlrt, otherwise libc.a's `fork` wins over ours)
+- `0003` std: no guard page for the stack overflow handler (there is no `mprotect()` without an MMU)
+- `libc-0.2.185-wasm-linux.patch`: wasm32 branch of the musl b32 module (generic syscall numbers, `struct stat` of 152 bytes);
+  musl's 64-bit time functions (`__clock_gettime64`...; without them every time value is garbage); `syscall()` goes
+  to `__wl_syscall` in libwlrt, because musl's own takes the argument count first; no early `-lc` (wasm-cc appends libc
+  after libwlrt, otherwise libc.a's `fork` wins over ours)
 
-Checked: `stat`, `timespec`, `sockaddr_storage`, `dirent`, `termios`, `pthread_mutex_t` sizes are identical in C and Rust
-(152/16/128/280/60/24). `rust/test-hello` runs in the guest: spawns a thread (sum=55), prints, argv via `__main_argc_argv`.
+An ordinary `fn main()` works, with arguments. The kernel has to have patch 0014: std calls `futex` with fewer
+arguments than it takes, and that used to panic the kernel.
 
-Known gaps: `std::env::args()` is empty when the entry is `__main_argc_argv` with `#![no_main]` (std's args init is skipped; real
-`fn main` crates need `main` to receive argc/argv from crt1, to be fixed in libwlrt's main_void); `SYS_futex` still maps to the
-time64 number; panic=abort only (unwind symbols are stubbed in `rust/wl-rust-stubs.c`); needs rustup stable with `rust-src`.
+Checked in the guest by `rust/test-hello` (`rusthello a 'b c'`): arguments, a mutex contended by 4 threads, condition
+variables with and without timeout, channels, HashMap, file metadata and times, directories, error codes, Unix sockets.
+Structure sizes compared between C and Rust: `stat`, `timespec`, `sockaddr_storage`, `dirent`, `termios`, `pthread_mutex_t`.
+
+Known gaps: panic=abort only (unwind symbols are stubbed in `rust/wl-rust-stubs.c`); `std::process` and TCP are not tested
+yet; needs rustup stable with `rust-src`, and the patches fit rustc 1.97.

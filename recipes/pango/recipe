@@ -1,0 +1,19 @@
+# GTK stack (docs/GTK.md): staged in $WL_DEPS/gtk, apart from what Qt and KDE use.
+name=pango
+version=1.56.3
+kind=lib
+desc="Text layout"
+makedepends="fribidi harfbuzz cairo"
+source="https://deb.debian.org/debian/pool/main/p/pango1.0/pango1.0_1.56.3.orig.tar.xz|2606252bc25cd8d24e1b7f7e92c3a272b37acd6734347b73b47a482834ba2491"
+
+build() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson -Dintrospection=disabled -Ddocumentation=false -Dgtk_doc=false -Dman-pages=false -Dbuild-testsuite=false \
+		-Dbuild-examples=false -Dfontconfig=enabled -Dfreetype=enabled -Dcairo=enabled -Dxft=disabled \
+		-Dlibthai=disabled -Dsysprof=disabled
+}
+
+package() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson_install
+}

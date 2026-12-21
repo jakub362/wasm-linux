@@ -4,3 +4,5 @@
 /test/node_modules/
 /test/package-lock.json
 *.log
+# Cargo build output
+target/

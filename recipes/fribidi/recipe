@@ -1,0 +1,17 @@
+# GTK stack (docs/GTK.md): staged in $WL_DEPS/gtk, apart from what Qt and KDE use.
+name=fribidi
+version=1.0.16
+kind=lib
+desc="Unicode bidirectional text"
+makedepends=""
+source="https://deb.debian.org/debian/pool/main/f/fribidi/fribidi_1.0.16.orig.tar.xz|1b1cde5b235d40479e91be2f0e88a309e3214c8ab470ec8a2744d82a5a9ea05c"
+
+build() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson -Ddocs=false -Dtests=false -Dbin=false
+}
+
+package() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson_install
+}

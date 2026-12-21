@@ -1,0 +1,19 @@
+name=pangotest
+version=1.0
+mode=native
+desc="Test of GLib, GObject, GIO, Cairo and Pango (draws a PNG)"
+depends="fonts-dejavu fontconfig"
+makedepends="pango"
+source="local:$recipedir/src"
+
+build() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	export LDFLAGS="-L$WL_GTK/usr/lib $LDFLAGS"
+	export PKG_CONFIG_LIBDIR="$WL_GTK/usr/lib/pkgconfig:$WL_GTK/usr/share/pkgconfig:$PKG_CONFIG_LIBDIR"
+	$CC $CFLAGS $(pkg-config --cflags pangocairo gio-2.0) pangotest.c -c -o pangotest.o &&
+	WL_FPCAST=1 $CXX pangotest.o -o pangotest $LDFLAGS $(pkg-config --static --libs pangocairo pangoft2 gio-2.0)
+}
+
+package() {
+	install -Dm755 pangotest "$pkgdir/usr/bin/pangotest"
+}

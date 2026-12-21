@@ -5,6 +5,3 @@ edition = "2021"
 [profile.release]
 panic = "abort"
 opt-level = 2
-
-[dependencies]
-libc = { path = "../../out/rust/libc" }

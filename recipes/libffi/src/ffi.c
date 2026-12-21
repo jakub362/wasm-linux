@@ -24,6 +24,9 @@ T(double, 8, FFI_TYPE_DOUBLE);
 /* Integer-like types up to 32 bits: passed as i32 in Wasm. */
 static int is_word(const ffi_type *t)
 {
+#ifdef WL_FFI_FPCAST
+	return t->type != FFI_TYPE_STRUCT && t->type != FFI_TYPE_VOID;
+#endif
 	switch (t->type) {
 	case FFI_TYPE_INT: case FFI_TYPE_POINTER:
 	case FFI_TYPE_UINT8: case FFI_TYPE_SINT8: case FFI_TYPE_UINT16: case FFI_TYPE_SINT16:
@@ -48,11 +51,47 @@ ffi_status ffi_prep_cif(ffi_cif *cif, ffi_abi abi, unsigned int nargs, ffi_type 
 	cif->nargs = nargs;
 	cif->arg_types = atypes;
 	cif->rtype = rtype;
-	cif->bytes = nargs * 4;
+	cif->bytes = nargs * 8;
 	cif->flags = 0;
 	return FFI_OK;
 }
 
+#ifdef WL_FFI_FPCAST
+/*
+ * For programs linked with WL_FPCAST=1 (GLib and GTK, docs/GTK.md). There every function in the table has one type,
+ * all i64, and Binaryen's wrappers turn each value back into what the function takes: a float is the bits of the
+ * float, a double the bits of the double. So one call shape does for every combination of types.
+ */
+#define P4(x) x, x, x, x
+#define P24(x) P4(x), P4(x), P4(x), P4(x), P4(x), P4(x)
+
+static uint64_t load_any(const ffi_type *t, const void *p)
+{
+	uint64_t v = 0;
+
+	switch (t->type) {
+	case FFI_TYPE_UINT8: return *(const uint8_t *)p;
+	case FFI_TYPE_SINT8: return (uint32_t)(int32_t)*(const int8_t *)p;
+	case FFI_TYPE_UINT16: return *(const uint16_t *)p;
+	case FFI_TYPE_SINT16: return (uint32_t)(int32_t)*(const int16_t *)p;
+	default: memcpy(&v, p, t->size); return v;
+	}
+}
+
+void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
+{
+	uint64_t a[MAX_ARGS] = {0}, r;
+	unsigned i;
+
+	for (i = 0; i < cif->nargs; i++)
+		a[i] = load_any(cif->arg_types[i], avalue[i]);
+	r = ((uint64_t (*)(P24(uint64_t)))fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11],
+		a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23]);
+	/* Little endian: the low bytes come first; small results are widened to ffi_arg. */
+	if (rvalue && cif->rtype->type != FFI_TYPE_VOID)
+		memcpy(rvalue, &r, cif->rtype->size == 8 ? 8 : 4);
+}
+#else
 static uint32_t load_word(const ffi_type *t, const void *p)
 {
 	switch (t->type) {
@@ -146,3 +185,4 @@ void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
 			memcpy(rvalue, &r, 4);
 	}
 }
+#endif

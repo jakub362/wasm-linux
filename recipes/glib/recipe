@@ -1,0 +1,21 @@
+# GTK stack (docs/GTK.md): staged in $WL_DEPS/gtk, apart from what Qt and KDE use.
+name=glib
+version=2.84.4
+kind=lib
+desc="GLib, GObject and GIO"
+makedepends="zlib libffi pcre2"
+source="https://deb.debian.org/debian/pool/main/g/glib2.0/glib2.0_2.84.4.orig.tar.xz|8a9ea10943c36fc117e253f80c91e477b673525ae45762942858aef57631bb90"
+
+build() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	# No libgirepository: it needs libffi closures (code made at run time), and nothing here uses introspection.
+	sed -i "/^subdir('girepository')/d" meson.build
+	wl_gtk_meson -Dintrospection=disabled -Dtests=false -Dinstalled_tests=false -Dnls=disabled -Dselinux=disabled \
+		-Dxattr=false -Dlibmount=disabled -Dman-pages=disabled -Ddtrace=disabled -Dsystemtap=disabled \
+		-Dsysprof=disabled -Dlibelf=disabled -Ddocumentation=false -Dglib_debug=disabled
+}
+
+package() {
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	wl_gtk_meson_install
+}

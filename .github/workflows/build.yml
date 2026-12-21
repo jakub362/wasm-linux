@@ -37,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q cmake ninja-build pkg-config patch python3 python3-pip python3-pil build-essential gettext \
-            flex bison bc rsync cpio gzip unzip curl libexpat1-dev xkb-data hwdata
+            flex bison bc rsync cpio gzip unzip curl libexpat1-dev xkb-data hwdata gperf libglib2.0-dev-bin
           pip install --user --break-system-packages "meson>=1.4" "cmake==3.31.6" mako pyyaml packaging
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 

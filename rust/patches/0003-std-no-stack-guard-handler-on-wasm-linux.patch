@@ -1,0 +1,29 @@
+std: no guard page handler on Wasm Linux: there is no mprotect() without an MMU, and a stack overflow is not a
+SIGSEGV at a known address there.
+
+--- a/library/std/src/sys/pal/unix/stack_overflow.rs
++++ b/library/std/src/sys/pal/unix/stack_overflow.rs
+@@ -27,6 +27,7 @@
+ 
+ #[cfg(all(
+     not(miri),
++    not(target_family = "wasm"),
+     any(
+         target_os = "linux",
+         target_os = "freebsd",
+@@ -45,6 +46,7 @@
+ // hence we disable it on miri.
+ #[cfg(all(
+     not(miri),
++    not(target_family = "wasm"),
+     any(
+         target_os = "linux",
+         target_os = "freebsd",
+@@ -636,6 +638,7 @@
+ // <https://github.com/apple/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/CrashHandlerMacOS.cpp>
+ #[cfg(any(
+     miri,
++    target_family = "wasm",
+     not(any(
+         target_os = "linux",
+         target_os = "freebsd",

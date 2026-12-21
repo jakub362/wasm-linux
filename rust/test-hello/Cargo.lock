@@ -3,12 +3,5 @@
 version = 4
 
 [[package]]
-name = "libc"
-version = "0.2.185"
-
-[[package]]
 name = "rusthello"
 version = "0.1.0"
-dependencies = [
- "libc",
-]

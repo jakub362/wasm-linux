@@ -190,3 +190,12 @@ int dladdr(const void *addr, Dl_info *info)
 	(void)addr; (void)info;
 	return 0;
 }
+
+/*
+ * musl's <dlfcn.h> redirects dlsym to this on 32-bit time64 targets. Without it a program gets musl's stub, which
+ * finds nothing and brings a second dlerror into the link.
+ */
+void *__dlsym_time64(void *handle, const char *name)
+{
+	return dlsym(handle, name);
+}

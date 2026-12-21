@@ -1,6 +1,35 @@
-
---- a/libc/src/unix/linux_like/linux/musl/b32/mod.rs	2006-07-24 03:21:28.000000000 +0200
-+++ b/libc/src/unix/linux_like/linux/musl/b32/mod.rs	2026-12-16 16:29:33.416554203 +0100
+--- a/libc/build.rs
++++ b/libc/build.rs
+@@ -57,7 +57,7 @@
+ 
+ /// Musl architectures that define `_REDIR_TIME64` (i.e. those that transitioned
+ /// from 32-bit to 64-bit `time_t` and need `__*_time64` symbol redirects).
+-const MUSL_REDIR_TIME64_ARCHES: &[&str] = &["arm", "mips", "powerpc", "x86"];
++const MUSL_REDIR_TIME64_ARCHES: &[&str] = &["wasm32", "arm", "mips", "powerpc", "x86"];
+ 
+ fn main() {
+     // Avoid unnecessary re-building.
+@@ -116,7 +116,7 @@
+     let musl = target_env == "musl" || target_env == "ohos";
+ 
+     // loongarch64, hexagon, and ohos only exist with recent musl
+-    if target_arch == "loongarch64" || target_arch == "hexagon" || target_env == "ohos" {
++    if target_arch == "wasm32" || target_arch == "loongarch64" || target_arch == "hexagon" || target_env == "ohos" {
+         musl_v1_2_3 = true;
+     }
+ 
+--- a/libc/src/unix/linux_like/linux/mod.rs
++++ b/libc/src/unix/linux_like/linux/mod.rs
+@@ -4222,6 +4222,7 @@
+     pub fn vhangup() -> c_int;
+     pub fn sync();
+     pub fn syncfs(fd: c_int) -> c_int;
++    #[cfg_attr(target_arch = "wasm32", link_name = "__wl_syscall")]
+     pub fn syscall(num: c_long, ...) -> c_long;
+     pub fn sched_setaffinity(
+         pid: crate::pid_t,
+--- a/libc/src/unix/linux_like/linux/musl/b32/mod.rs
++++ b/libc/src/unix/linux_like/linux/musl/b32/mod.rs
 @@ -25,7 +25,10 @@
  pub const __SIZEOF_PTHREAD_BARRIER_T: usize = 20;
  
@@ -13,9 +42,8 @@
          mod x86;
          pub use self::x86::*;
      } else if #[cfg(any(target_arch = "mips"))] {
-
---- a/libc/src/unix/linux_like/linux/musl/b32/wasm32/mod.rs	1970-01-01 01:00:00.000000000 +0100
-+++ b/libc/src/unix/linux_like/linux/musl/b32/wasm32/mod.rs	2026-12-16 16:29:33.435933319 +0100
+--- a/libc/src/unix/linux_like/linux/musl/b32/wasm32/mod.rs
++++ b/libc/src/unix/linux_like/linux/musl/b32/wasm32/mod.rs
 @@ -0,0 +1,638 @@
 +//! Wasm Linux definitions (generic syscall numbers like riscv32) for 32-bit linux-like values
 +
@@ -655,9 +683,8 @@
 +pub const SYS_rt_sigtimedwait: c_long = SYS_rt_sigtimedwait_time64;
 +pub const SYS_futex: c_long = SYS_futex_time64;
 +pub const SYS_sched_rr_get_interval: c_long = SYS_sched_rr_get_interval_time64;
-
---- a/libc/src/unix/linux_like/linux/musl/mod.rs	2006-07-24 03:21:28.000000000 +0200
-+++ b/libc/src/unix/linux_like/linux/musl/mod.rs	2026-12-16 16:29:33.416459131 +0100
+--- a/libc/src/unix/linux_like/linux/musl/mod.rs
++++ b/libc/src/unix/linux_like/linux/musl/mod.rs
 @@ -894,8 +894,6 @@
          target_arch = "s390x",
          target_arch = "riscv64",
@@ -675,9 +702,8 @@
          target_arch = "arm"
      ))] {
          mod b32;
-
---- a/libc/src/unix/mod.rs	2006-07-24 03:21:28.000000000 +0200
-+++ b/libc/src/unix/mod.rs	2026-12-16 16:33:20.456095862 +0100
+--- a/libc/src/unix/mod.rs
++++ b/libc/src/unix/mod.rs
 @@ -496,6 +496,8 @@
          #[link(name = "dl", cfg(not(target_feature = "crt-static")))]
          #[link(name = "c", cfg(not(target_feature = "crt-static")))]

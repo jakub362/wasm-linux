@@ -1,0 +1,8 @@
+name=x86thr-tmp
+version=1.0
+mode=qemu
+desc="tmp thread test"
+depends="blink"
+source="local:$recipedir/src"
+build() { $X86_CC -o t t.c -pthread; }
+package() { install -Dm755 t "$pkgdir/usr/bin/x86thr"; }

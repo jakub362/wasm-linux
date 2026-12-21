@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 "$here/rust-wasm-setup.sh"
 R="$WL_OUT/rust"
 cmd=$1; shift
-export RUSTC_BOOTSTRAP=1 RUST_LIBC_UNSTABLE_MUSL_V1_2_3=1 __CARGO_TESTS_ONLY_SRC_ROOT="$R/src/library"
+export RUSTC_BOOTSTRAP=1 __CARGO_TESTS_ONLY_SRC_ROOT="$R/src/library"
 export RUSTFLAGS="${RUSTFLAGS:-} -Clink-arg=-L$WL_DEPS/usr/lib -Clink-arg=$R/wl-rust-stubs.o"
 exec cargo "$cmd" -Zjson-target-spec -Zbuild-std=core,alloc,std,panic_abort \
 	--target "$WL_HOME/rust/wasm32-wasm-linux-musl.json" "$@"

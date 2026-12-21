@@ -1,0 +1,186 @@
+From 2aa5401f75019def6e6b1e8748f0a1db03d8d895 Mon Sep 17 00:00:00 2001
+From: jakub362 <jakub362@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:01:37 +0100
+Subject: [PATCH] wasm: call syscalls with the number of arguments they take
+
+User space chooses the count (syscall(SYS_futex, ...) with four arguments is
+common: GLib and Rust's std do it). The dispatcher called the handler with that
+count, and Wasm traps on an indirect call with another type: inside the kernel,
+so any program could panic the system. Record each syscall's argument count at
+its definition and use that; missing arguments are zero.
+---
+ arch/wasm/include/asm/syscall.h  |  1 +
+ arch/wasm/kernel/syscall_table.c | 36 ++++++++++++++++++++++++++++
+ arch/wasm/kernel/traps.c         | 41 +++++++++++++++++++++++++++-----
+ include/linux/syscalls.h         | 15 ++++++++++++
+ 4 files changed, 87 insertions(+), 6 deletions(-)
+
+diff --git a/arch/wasm/include/asm/syscall.h b/arch/wasm/include/asm/syscall.h
+index 57e497095..10f557c0e 100644
+--- a/arch/wasm/include/asm/syscall.h
++++ b/arch/wasm/include/asm/syscall.h
+@@ -7,6 +7,7 @@
+ #include <asm/ptrace.h>
+ 
+ extern void (* const sys_call_table[])(void);
++extern const unsigned char * const sys_call_nargs[];
+ 
+ struct task_struct;
+ 
+diff --git a/arch/wasm/kernel/syscall_table.c b/arch/wasm/kernel/syscall_table.c
+index be99ac632..6e4f3ca8c 100644
+--- a/arch/wasm/kernel/syscall_table.c
++++ b/arch/wasm/kernel/syscall_table.c
+@@ -24,3 +24,39 @@ void (* const sys_call_table[__NR_syscalls])(void) = {
+ 	__SYSCALL(__NR_sync_file_range, sys_wasm32_sync_file_range)
+ #endif
+ };
++
++/*
++ * How many arguments each syscall takes (see __SYSCALL_NARGS). NULL for the
++ * ones not built in, which have no handler either.
++ */
++#undef __SYSCALL
++#define __SYSCALL(nr, call) \
++	extern const unsigned char __wasm_nargs_##call __attribute__((weak));
++#include <asm/unistd.h>
++#ifndef CONFIG_64BIT
++	__SYSCALL(__NR_truncate64, sys_wasm32_truncate64)
++	__SYSCALL(__NR_ftruncate64, sys_wasm32_ftruncate64)
++	__SYSCALL(__NR_pread64, sys_wasm32_pread64)
++	__SYSCALL(__NR_pwrite64, sys_wasm32_pwrite64)
++	__SYSCALL(__NR_readahead, sys_wasm32_readahead)
++	__SYSCALL(__NR_fadvise64_64, sys_wasm32_fadvise64_64)
++	__SYSCALL(__NR_fallocate, sys_wasm32_fallocate)
++	__SYSCALL(__NR_sync_file_range, sys_wasm32_sync_file_range)
++#endif
++
++const unsigned char * const sys_call_nargs[__NR_syscalls] = {
++#undef __SYSCALL
++#define __SYSCALL(nr, call) [nr] = &__wasm_nargs_##call,
++#include <asm/unistd.h>
++#ifndef CONFIG_64BIT
++	/* Overwrite! */
++	__SYSCALL(__NR_truncate64, sys_wasm32_truncate64)
++	__SYSCALL(__NR_ftruncate64, sys_wasm32_ftruncate64)
++	__SYSCALL(__NR_pread64, sys_wasm32_pread64)
++	__SYSCALL(__NR_pwrite64, sys_wasm32_pwrite64)
++	__SYSCALL(__NR_readahead, sys_wasm32_readahead)
++	__SYSCALL(__NR_fadvise64_64, sys_wasm32_fadvise64_64)
++	__SYSCALL(__NR_fallocate, sys_wasm32_fallocate)
++	__SYSCALL(__NR_sync_file_range, sys_wasm32_sync_file_range)
++#endif
++};
+diff --git a/arch/wasm/kernel/traps.c b/arch/wasm/kernel/traps.c
+index 44662509b..2a8bdd80d 100644
+--- a/arch/wasm/kernel/traps.c
++++ b/arch/wasm/kernel/traps.c
+@@ -21,14 +21,45 @@ static inline void _exception_exit(struct pt_regs *regs)
+ 	cpuflags_overwrite(regs->cpuflags);
+ }
+ 
+-#define WASM_SYSCALL_N(x, args, cast_args, ...)					\
++/*
++ * Call a syscall handler with the number of arguments it takes, not the number
++ * user space passed: a wrong count traps in the kernel ("function signature
++ * mismatch") and takes the whole system down. Missing arguments are zero.
++ */
++static long call_syscall(long nr, int passed, const long *a)
++{
++	void *fn = (void *)sys_call_table[nr];
++	const unsigned char *nargs = sys_call_nargs[nr];
++
++	switch (nargs ? *nargs : passed) {
++	case 0:
++		return ((long (*)(void))fn)();
++	case 1:
++		return ((long (*)(long))fn)(a[0]);
++	case 2:
++		return ((long (*)(long, long))fn)(a[0], a[1]);
++	case 3:
++		return ((long (*)(long, long, long))fn)(a[0], a[1], a[2]);
++	case 4:
++		return ((long (*)(long, long, long, long))fn)
++			(a[0], a[1], a[2], a[3]);
++	case 5:
++		return ((long (*)(long, long, long, long, long))fn)
++			(a[0], a[1], a[2], a[3], a[4]);
++	default:
++		return ((long (*)(long, long, long, long, long, long))fn)
++			(a[0], a[1], a[2], a[3], a[4], a[5]);
++	}
++}
++
++#define WASM_SYSCALL_N(x, args, ...)						\
+ 	__visible long __wasm_syscall_##x args;					\
+ 	__visible long __wasm_syscall_##x args					\
+ 	{									\
+ 		long syscall = n;						\
+ 		struct pt_regs *regs = current_pt_regs();			\
+ 		void (*fn)(void);						\
+-		long syscall_args[] = {__MAP(x,__SC_ARGS,__VA_ARGS__)};		\
++		long syscall_args[6] = {__MAP(x,__SC_ARGS,__VA_ARGS__)};		\
+ 		bool restart;							\
+ 										\
+ 		_exception_enter(regs);						\
+@@ -51,8 +82,7 @@ static inline void _exception_exit(struct pt_regs *regs)
+ 					if (syscall == __NR_restart_syscall) {	\
+ 						regs->syscall_ret = sys_restart_syscall(); \
+ 					} else if (fn != (void (*)(void))(void*)sys_ni_syscall) { \
+-						regs->syscall_ret = ((long (*)(cast_args))(void*)fn) \
+-							(__MAP(x,__SC_ARGS,__VA_ARGS__)); \
++						regs->syscall_ret = call_syscall(syscall, x, syscall_args); \
+ 					}					\
+ 				}						\
+ 										\
+@@ -91,10 +121,9 @@ static inline void _exception_exit(struct pt_regs *regs)
+ #define WASM_SYSCALL(x, ...) WASM_SYSCALL_N(					\
+ 	x,									\
+ 	(long n, __MAP(x,__SC_DECL,__VA_ARGS__)),				\
+-	__MAP(x,__SC_DECL,__VA_ARGS__),						\
+ 	__VA_ARGS__)
+ 
+-WASM_SYSCALL_N(0, (long n), void)
++WASM_SYSCALL_N(0, (long n))
+ WASM_SYSCALL(1, long, a)
+ WASM_SYSCALL(2, long, a, long, b)
+ WASM_SYSCALL(3, long, a, long, b, long, c)
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+index 02bd6ddb6..cd02c5f2a 100644
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -214,9 +214,23 @@ static inline int is_syscall_trace_event(struct trace_event_call *tp_event)
+ }
+ #endif
+ 
++/*
++ * Wasm checks the type of an indirect call, so its syscall dispatcher has to
++ * know how many arguments each syscall really takes: user space can pass any
++ * number to syscall(). Every definition leaves that in __wasm_nargs_sys_*.
++ */
++#ifdef CONFIG_WASM
++#define __SYSCALL_NARGS(name, x)				\
++	extern const unsigned char __wasm_nargs_sys##name;	\
++	const unsigned char __wasm_nargs_sys##name = x;
++#else
++#define __SYSCALL_NARGS(name, x)
++#endif
++
+ #ifndef SYSCALL_DEFINE0
+ #define SYSCALL_DEFINE0(sname)					\
+ 	SYSCALL_METADATA(_##sname, 0);				\
++	__SYSCALL_NARGS(_##sname, 0)				\
+ 	asmlinkage long sys_##sname(void);			\
+ 	ALLOW_ERROR_INJECTION(sys_##sname, ERRNO);		\
+ 	asmlinkage long sys_##sname(void)
+@@ -233,6 +247,7 @@ static inline int is_syscall_trace_event(struct trace_event_call *tp_event)
+ 
+ #define SYSCALL_DEFINEx(x, sname, ...)				\
+ 	SYSCALL_METADATA(sname, x, __VA_ARGS__)			\
++	__SYSCALL_NARGS(sname, x)				\
+ 	__SYSCALL_DEFINEx(x, sname, __VA_ARGS__)
+ 
+ #define __PROTECT(...) asmlinkage_protect(__VA_ARGS__)
+-- 
+2.43.0
+

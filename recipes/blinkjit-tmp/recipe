@@ -1,0 +1,34 @@
+name=blinkjit-tmp
+version=1.3.0-git
+mode=native
+desc="x86-64 Linux emulator (Blink) with a path JIT to Wasm (docs/JIT.md): runs x86-64 apps, mode 2"
+depends=""
+# Pinned: upstream HEAD broke the Wasm build (blink/syscall.o, CI #21+)
+# and patches/blink no longer applies; this is the last commit both fit.
+source="local:/tmp/blinksrc"
+
+# Blink's configure runs test programs, so configure against the build
+# machine's compiler, then point the build at the Wasm toolchain.
+# Patches (patches/blink): NOMMU-friendly address space probing, private
+# copies for file mappings, mprotect() emulation.
+build() {
+	for p in "$recipedir"/../../patches/blink/*.patch; do
+		patch -p1 -s < "$p"
+	done
+	CC=gcc MODE=rel ./configure --disable-jit \
+		--disable-metal --disable-ancillary --disable-overlays
+	sed -i \
+		-e "s|^CC = .*|CC = $CC|" \
+		-e "s|^AR = .*|AR = $AR|" \
+		-e "s|^CFLAGS = .*|CFLAGS = -fno-common -O2 -pthread -Wno-strict-aliasing|" \
+		-e "s|^UOPFLAGS = .*|UOPFLAGS = -fno-stack-protector -O2|" \
+		-e "s|^LDFLAGS = .*|LDFLAGS = |" \
+		-e "s|^LDLIBS = .*|LDLIBS = -lm -pthread|" \
+		-e "s|^ZLIB = .*|ZLIB = o/rel/third_party/libz/zlib.a|" \
+		config.mk
+	WL_FORK=1 make MODE=rel -j"$WL_JOBS" o/rel/blink/blink
+}
+
+package() {
+	install -Dm755 o/rel/blink/blink "$pkgdir/usr/bin/blink"
+}
