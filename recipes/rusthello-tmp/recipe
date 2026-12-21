@@ -1,9 +1,0 @@
-name=rusthello-tmp
-version=0.3
-mode=native
-desc="tmp: Rust std hello"
-depends=""
-source="local:$recipedir/src"
-
-build() { cp /home/claude/wasm-linux/rust/test-hello/target/wasm32-wasm-linux-musl/release/rusthello rusthello; }
-package() { install -Dm755 rusthello "$pkgdir/usr/bin/rusthello"; }
