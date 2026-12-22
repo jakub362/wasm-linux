@@ -163,12 +163,29 @@ void *dlopen(const char *path, int flags)
 	return open_lib(path, 0);
 }
 
+/*
+ * A statically linked program can define this table to let dlsym(RTLD_DEFAULT) find functions of its libraries
+ * (recipes/firefox): {name, address}, ending with {0, 0}.
+ */
+extern const struct wl_dlsym { const char *name; void *addr; } __wl_dlsym_table[] __attribute__((weak));
+
+static void *own_sym(const char *name)
+{
+	if (__wl_dlsym_table)
+		for (const struct wl_dlsym *t = __wl_dlsym_table; t->name; t++)
+			if (!strcmp(t->name, name))
+				return t->addr;
+	return NULL;
+}
+
 void *dlsym(void *handle, const char *name)
 {
 	int id = WL_MODULE_ANY;
 	uintptr_t h = (uintptr_t)handle;
 	if (h && h != 0xffff0000 && h != (uintptr_t)-1)  /* (RTLD_DEFAULT is 0, RTLD_NEXT is -1) */
 		id = (int)h - 1;
+	else if (own_sym(name))
+		return own_sym(name);
 	void *p = wl_module_sym(id, name);
 	if (!p)
 		set_error("undefined symbol: %s%s", name, 0);

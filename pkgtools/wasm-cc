@@ -75,6 +75,30 @@ for a in "$@"; do
 	esac
 done
 
+# WL_LINK_LIST=1: a build that makes many shared libraries which end up in one program (Firefox). Instead of linking,
+# write the arguments of the link into the output file, one per line; the caller links the program from them.
+# Not for configure's checks.
+if [ "$link" = 1 ] && [ "${WL_LINK_LIST:-0}" = 1 ]; then
+	out=
+	prev=
+	for a in "$@"; do
+		[ "$prev" = -o ] && out="$a"
+		prev="$a"
+	done
+	case "$out" in
+		''|*conftest*) ;;
+		*)
+			{
+				echo "# link list $PWD"
+				for a in "$@"; do
+					if [ "${a#/}" = "$a" ] && [ "${a#-}" = "$a" ] && [ -e "$a" ]; then a=$(realpath "$a"); fi
+					printf '%s\n' "$a"
+				done
+			} > "$out"
+			exit 0 ;;
+	esac
+fi
+
 cxx=0
 case "$(basename "$0")" in *++) cxx=1 ;; esac
 if [ "$cxx" = 1 ]; then

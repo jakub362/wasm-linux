@@ -189,6 +189,17 @@ static void immediates(struct rd *r, int op)
 		die("unknown instruction %02x", op);
 }
 
+/* Can the type be passed as the common one? */
+static int simple(const struct type *t)
+{
+	if (t->np > N || t->nr > 1)
+		return 0;
+	for (u32 i = 0; i < t->np; i++)
+		if (t->params[i] < F64 || t->params[i] > I32)
+			return 0;
+	return !t->nr || (t->results[0] >= F64 && t->results[0] <= I32);
+}
+
 /* Copies a body and sends its indirect calls to the helpers. */
 static void body(struct rd *r, struct buf *b)
 {
@@ -209,6 +220,8 @@ static void body(struct rd *r, struct buf *b)
 
 			if (table)
 				die("a call through table %u", table);
+			if (!simple(&types[t]))			/* SIMD: always the right type */
+				continue;
 			if (!helper[t]) {
 				helpers = realloc(helpers, (nhelpers + 1) * sizeof *helpers);
 				helpers[nhelpers++] = t;
@@ -245,17 +258,6 @@ static void from64(struct buf *b, int t)
 		put1(b, 0xbf);
 }
 
-/* Can the type be passed as the common one? */
-static int simple(const struct type *t)
-{
-	if (t->np > N || t->nr > 1)
-		return 0;
-	for (u32 i = 0; i < t->np; i++)
-		if (t->params[i] < F64 || t->params[i] > I32)
-			return 0;
-	return !t->nr || (t->results[0] >= F64 && t->results[0] <= I32);
-}
-
 static void wrapper(struct buf *out, u32 func)
 {
 	const struct type *t = &types[functype[func]];
@@ -290,37 +292,33 @@ static void helperbody(struct buf *out, u32 ti, u32 common, u32 table2)
 	u32 i;
 
 	put1(&b, 0);
-	if (simple(t)) {
-		put1(&b, 0x20); putu(&b, t->np);
-		put(&b, "\x25\x00", 2);			/* table.get 0 */
-		put(&b, "\xfb\x14", 2); puts33(&b, ti);	/* ref.test (ref ti) */
-		put(&b, "\x04\x40", 2);			/* if */
-	}
+	put1(&b, 0x20); putu(&b, t->np);
+	put(&b, "\x25\x00", 2);				/* table.get 0 */
+	put(&b, "\xfb\x14", 2); puts33(&b, ti);		/* ref.test (ref ti) */
+	put(&b, "\x04\x40", 2);				/* if */
 	for (i = 0; i <= t->np; i++) {
 		put1(&b, 0x20); putu(&b, i);
 	}
 	put1(&b, 0x11); putu(&b, ti); put1(&b, 0);
-	if (simple(t)) {
-		put(&b, "\x0f\x0b", 2);			/* return, end */
-		for (i = 0; i < t->np; i++) {
-			put1(&b, 0x20); putu(&b, i);
-			to64(&b, t->params[i]);
-		}
-		for (; i < N; i++)
-			put(&b, "\x42\x00", 2);
-		put1(&b, 0x20); putu(&b, t->np);
-		if (base_global >= 0) {
-			put1(&b, 0x23); putu(&b, base_global);
-		} else {
-			put1(&b, 0x41); puts33(&b, base_const);
-		}
-		put1(&b, 0x6b);				/* i32.sub */
-		put1(&b, 0x11); putu(&b, common); putu(&b, table2);
-		if (t->nr)
-			from64(&b, t->results[0]);
-		else
-			put1(&b, 0x1a);			/* drop */
+	put(&b, "\x0f\x0b", 2);			/* return, end */
+	for (i = 0; i < t->np; i++) {
+		put1(&b, 0x20); putu(&b, i);
+		to64(&b, t->params[i]);
 	}
+	for (; i < N; i++)
+		put(&b, "\x42\x00", 2);
+	put1(&b, 0x20); putu(&b, t->np);
+	if (base_global >= 0) {
+		put1(&b, 0x23); putu(&b, base_global);
+	} else {
+		put1(&b, 0x41); puts33(&b, base_const);
+	}
+	put1(&b, 0x6b);				/* i32.sub */
+	put1(&b, 0x11); putu(&b, common); putu(&b, table2);
+	if (t->nr)
+		from64(&b, t->results[0]);
+	else
+		put1(&b, 0x1a);			/* drop */
 	put1(&b, 0x0b);
 	putu(out, b.n);
 	put(out, b.p, b.n);

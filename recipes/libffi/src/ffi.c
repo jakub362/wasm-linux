@@ -56,10 +56,29 @@ ffi_status ffi_prep_cif(ffi_cif *cif, ffi_abi abi, unsigned int nargs, ffi_type 
 	return FFI_OK;
 }
 
+void *ffi_closure_alloc(size_t size, void **code)
+{
+	(void)size;
+	*code = NULL;
+	return NULL;
+}
+
+void ffi_closure_free(void *closure)
+{
+	(void)closure;
+}
+
+ffi_status ffi_prep_closure_loc(ffi_closure *closure, ffi_cif *cif, void (*fun)(ffi_cif *, void *, void **, void *),
+	void *user_data, void *codeloc)
+{
+	(void)closure; (void)cif; (void)fun; (void)user_data; (void)codeloc;
+	return FFI_BAD_ABI;
+}
+
 #ifdef WL_FFI_FPCAST
 /*
  * For programs linked with WL_FPCAST=1 (GLib and GTK, docs/GTK.md). There every function in the table has one type,
- * all i64, and Binaryen's wrappers turn each value back into what the function takes: a float is the bits of the
+ * all i64, and the wrappers of wasm-fpcast turn each value back into what the function takes: a float is the bits of the
  * float, a double the bits of the double. So one call shape does for every combination of types.
  */
 #define P4(x) x, x, x, x
@@ -78,13 +97,37 @@ static uint64_t load_any(const ffi_type *t, const void *p)
 	}
 }
 
+/* cif->flags: 1 + the number of fixed arguments of a variadic function, 0 for the others. */
+ffi_status ffi_prep_cif_var(ffi_cif *cif, ffi_abi abi, unsigned int nfixed, unsigned int ntotal, ffi_type *rtype,
+	ffi_type **atypes)
+{
+	ffi_status r = ffi_prep_cif(cif, abi, ntotal, rtype, atypes);
+
+	if (r == FFI_OK && (nfixed > ntotal || nfixed >= MAX_ARGS))
+		r = FFI_BAD_TYPEDEF;
+	cif->flags = nfixed + 1;
+	return r;
+}
+
 void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
 {
-	uint64_t a[MAX_ARGS] = {0}, r;
-	unsigned i;
+	uint64_t a[MAX_ARGS] = {0}, var[MAX_ARGS], r;
+	unsigned i, fixed = cif->flags ? cif->flags - 1 : cif->nargs;
+	char *v = (char *)var;
 
-	for (i = 0; i < cif->nargs; i++)
+	for (i = 0; i < fixed; i++)
 		a[i] = load_any(cif->arg_types[i], avalue[i]);
+	/* The others are in memory, each at its alignment, and the function gets a pointer to them. */
+	for (; i < cif->nargs; i++) {
+		uint64_t x = load_any(cif->arg_types[i], avalue[i]);
+		size_t n = cif->arg_types[i]->size == 8 ? 8 : 4;
+
+		v = (char *)(((uintptr_t)v + n - 1) & -n);
+		memcpy(v, &x, n);
+		v += n;
+	}
+	if (cif->flags)
+		a[fixed] = (uintptr_t)var;
 	r = ((uint64_t (*)(P24(uint64_t)))fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11],
 		a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23]);
 	/* Little endian: the low bytes come first; small results are widened to ffi_arg. */
@@ -92,6 +135,13 @@ void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
 		memcpy(rvalue, &r, cif->rtype->size == 8 ? 8 : 4);
 }
 #else
+ffi_status ffi_prep_cif_var(ffi_cif *cif, ffi_abi abi, unsigned int nfixed, unsigned int ntotal, ffi_type *rtype,
+	ffi_type **atypes)
+{
+	(void)cif; (void)abi; (void)nfixed; (void)ntotal; (void)rtype; (void)atypes;
+	return FFI_BAD_ABI;
+}
+
 static uint32_t load_word(const ffi_type *t, const void *p)
 {
 	switch (t->type) {

@@ -70,7 +70,25 @@ extern ffi_type ffi_type_float, ffi_type_double;
 #define FFI_FN(f) ((void (*)(void))(f))
 
 ffi_status ffi_prep_cif(ffi_cif *cif, ffi_abi abi, unsigned int nargs, ffi_type *rtype, ffi_type **atypes);
+/* Variadic functions: only in the version for WL_FPCAST=1 programs, FFI_BAD_ABI in the other. */
+ffi_status ffi_prep_cif_var(ffi_cif *cif, ffi_abi abi, unsigned int nfixed, unsigned int ntotal, ffi_type *rtype,
+	ffi_type **atypes);
 void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue);
+
+/*
+ * Closures would need a new Wasm function for each. Programs that ask for them compile, and get an error at run time:
+ * ffi_closure_alloc() returns NULL.
+ */
+typedef struct {
+	ffi_cif *cif;
+	void (*fun)(ffi_cif *, void *, void **, void *);
+	void *user_data;
+} ffi_closure;
+
+void *ffi_closure_alloc(size_t size, void **code);
+void ffi_closure_free(void *closure);
+ffi_status ffi_prep_closure_loc(ffi_closure *closure, ffi_cif *cif, void (*fun)(ffi_cif *, void *, void **, void *),
+	void *user_data, void *codeloc);
 
 #ifdef __cplusplus
 }

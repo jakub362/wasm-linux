@@ -99,6 +99,72 @@ index 06893db33c..27912f89a8 100644
  ifeq (,$(rustflags_sancov)$(MOZ_ASAN)$(MOZ_TSAN)$(MOZ_UBSAN))
  ifndef MOZ_LTO_RUST_CROSS
  ifneq (,$(filter -Clto,$(cargo_rustc_flags)))
+diff --git a/dom/media/platforms/ffmpeg/ffvpx/FFVPXRuntimeLinker.cpp b/dom/media/platforms/ffmpeg/ffvpx/FFVPXRuntimeLinker.cpp
+index 4d3eaf7529..fb29fc595b 100644
+--- a/dom/media/platforms/ffmpeg/ffvpx/FFVPXRuntimeLinker.cpp
++++ b/dom/media/platforms/ffmpeg/ffvpx/FFVPXRuntimeLinker.cpp
+@@ -12,6 +12,10 @@
+ #include "nsXPCOMPrivate.h"
+ #include "prlink.h"
+ 
++#ifdef __wasm__
++extern "C" const PRStaticLinkTable kFFVPXSymbols[];
++#endif
++
+ namespace mozilla {
+ 
+ template <int V>
+@@ -89,7 +93,11 @@ bool FFVPXRuntimeLinker::Init() {
+ 
+   sLinkStatus = LinkStatus_FAILED;
+ 
+-#ifdef XP_WIN
++#if defined(__wasm__)
++  sFFVPXLib.mAVUtilLib = PR_LoadStaticLibrary("mozavutil", kFFVPXSymbols);
++  sFFVPXLib.mAVCodecLib = PR_LoadStaticLibrary("mozavcodec", kFFVPXSymbols);
++#else
++#  ifdef XP_WIN
+   PathString path =
+       GetLibraryFilePathname(LXUL_DLL, (PRFuncPtr)&FFVPXRuntimeLinker::Init);
+ #elif defined(ANDROID)
+@@ -140,6 +148,7 @@ bool FFVPXRuntimeLinker::Init() {
+     return false;
+   }
+   sFFVPXLib.mAVCodecLib = MozAVLink(libFile);
++#endif  // __wasm__
+   FFmpegLibWrapper::LinkResult res = sFFVPXLib.Link();
+   FFMPEGP_LOG("Link result: {}", ToString(res).c_str());
+   if (res == FFmpegLibWrapper::LinkResult::Success) {
+diff --git a/dom/media/platforms/ffmpeg/ffvpx/moz.build b/dom/media/platforms/ffmpeg/ffvpx/moz.build
+index 70b794e01a..00551518ed 100644
+--- a/dom/media/platforms/ffmpeg/ffvpx/moz.build
++++ b/dom/media/platforms/ffmpeg/ffvpx/moz.build
+@@ -38,6 +38,10 @@ if CONFIG["CC_TYPE"] == "gcc":
+         "-Wno-attributes",
+     ]
+ 
++# Wasm Linux has no shared libraries: a table with the functions of ffvpx.
++if CONFIG["TARGET_CPU"] == "wasm32":
++    SOURCES += ["StaticSymbols.c"]
++
+ DEFINES["FFVPX_VERSION"] = 46465650
+ DEFINES["USING_MOZFFVPX"] = True
+ 
+diff --git a/gfx/skia/moz.build b/gfx/skia/moz.build
+index 27ac56120e..b88ae1badc 100644
+--- a/gfx/skia/moz.build
++++ b/gfx/skia/moz.build
+@@ -673,6 +673,10 @@ if CONFIG['TARGET_CPU'] in ('mips32', 'mips64'):
+ if CONFIG['TARGET_CPU'] in ('mips32', 'mips64', 'ppc64'):
+     DEFINES['musttail'] = 'nomusttail'
+ 
++if CONFIG['TARGET_CPU'] == 'wasm32':
++    # Skia's pipelines call the next stage with musttail.
++    CXXFLAGS += ['-msimd128', '-mtail-call']
++
+ if CONFIG['TARGET_CPU'] == 'loongarch64':
+     # In ABI1.0, the compilers disable 128bit SIMD defautly; in ABI2.0, it
+     # enable defaultly. The below flags can maintain compatibility.
 diff --git a/gfx/wr/swgl/build.rs b/gfx/wr/swgl/build.rs
 index 66e22ce7d5..8b498c6f4c 100644
 --- a/gfx/wr/swgl/build.rs
@@ -115,6 +181,19 @@ index 66e22ce7d5..8b498c6f4c 100644
      build
          .file("src/gl.cc")
          .define("_GLIBCXX_USE_CXX11_ABI", Some("0"))
+diff --git a/ipc/chromium/src/third_party/libevent/linux/event2/event-config.h b/ipc/chromium/src/third_party/libevent/linux/event2/event-config.h
+index 49864f7400..e1dbc2b77f 100644
+--- a/ipc/chromium/src/third_party/libevent/linux/event2/event-config.h
++++ b/ipc/chromium/src/third_party/libevent/linux/event2/event-config.h
+@@ -514,7 +514,7 @@
+ #endif
+ 
+ /* The size of `time_t', as computed by sizeof. */
+-#ifdef __LP64__
++#if defined(__LP64__) || defined(__wasm__)
+ #define EVENT__SIZEOF_TIME_T 8
+ #else
+ #define EVENT__SIZEOF_TIME_T 4
 diff --git a/js/src/gc/Memory.cpp b/js/src/gc/Memory.cpp
 index 76dad23260..71f3bb6f78 100644
 --- a/js/src/gc/Memory.cpp
@@ -285,6 +364,33 @@ index 01c8763fa6..12007d3368 100644
    AtomicOperations::memsetSafeWhenRacy(addr, 0, byteLen);
  #else  // !XP_WIN
    void* data = MozTaggedAnonymousMmap(
+diff --git a/media/libcubeb/src/moz.build b/media/libcubeb/src/moz.build
+index eb61973da7..cab06fc75d 100644
+--- a/media/libcubeb/src/moz.build
++++ b/media/libcubeb/src/moz.build
+@@ -50,7 +50,8 @@ if CONFIG['MOZ_JACK']:
+     ]
+     DEFINES['USE_JACK'] = True
+ 
+-if CONFIG['MOZ_OSS']:
++# Wasm Linux: <sys/soundcard.h> has OSS 3, this needs 4. No sound yet.
++if CONFIG['MOZ_OSS'] and CONFIG['TARGET_CPU'] != 'wasm32':
+     SOURCES += [
+         'cubeb_oss.c',
+     ]
+diff --git a/memory/mozalloc/mozalloc.cpp b/memory/mozalloc/mozalloc.cpp
+index f8e01fe7f4..8cef6fd165 100644
+--- a/memory/mozalloc/mozalloc.cpp
++++ b/memory/mozalloc/mozalloc.cpp
+@@ -99,7 +99,7 @@ void* moz_xmemdup(const void* ptr, size_t size) {
+   return newPtr;
+ }
+ 
+-#ifndef __wasm__
++#if !defined(__wasm__) || defined(__linux__)
+ #  ifndef HAVE_MEMALIGN
+ // We always have a definition of memalign, but system headers don't
+ // necessarily come with a declaration.
 diff --git a/mfbt/Assertions.h b/mfbt/Assertions.h
 index 5518bff6bd..5885ad8824 100644
 --- a/mfbt/Assertions.h
@@ -320,6 +426,32 @@ index b46c57ff05..a8578425d4 100644
  
  #  define RESERVE_FAILED 0
  
+diff --git a/mfbt/UniquePtrExtensions.cpp b/mfbt/UniquePtrExtensions.cpp
+index 1eaa47217b..78de2990bc 100644
+--- a/mfbt/UniquePtrExtensions.cpp
++++ b/mfbt/UniquePtrExtensions.cpp
+@@ -46,7 +46,7 @@ void SetCloseOnExec(detail::FileHandleType aFile) {
+ }
+ #endif
+ 
+-#ifndef __wasm__
++#if !defined(__wasm__) || defined(__linux__)
+ UniqueFileHandle DuplicateFileHandle(detail::FileHandleType aFile) {
+ #  ifdef XP_WIN
+   if (aFile != INVALID_HANDLE_VALUE && aFile != NULL) {
+diff --git a/mfbt/UniquePtrExtensions.h b/mfbt/UniquePtrExtensions.h
+index c16adc7a70..a35bc88504 100644
+--- a/mfbt/UniquePtrExtensions.h
++++ b/mfbt/UniquePtrExtensions.h
+@@ -226,7 +226,7 @@ using UniqueFreePtr = UniquePtr<T, detail::FreePolicy<T>>;
+ using UniqueFileHandle =
+     UniquePtr<detail::FileHandleType, detail::FileHandleDeleter>;
+ 
+-#ifndef __wasm__
++#if !defined(__wasm__) || defined(__linux__)
+ // WASI does not have `dup`
+ // On Unix, these set the close-on-exec flag for the new fd.
+ MFBT_API UniqueFileHandle DuplicateFileHandle(detail::FileHandleType aFile);
 diff --git a/mozglue/misc/IntegerPrintfMacros.h b/mozglue/misc/IntegerPrintfMacros.h
 index b2167eca49..c7a25787dd 100644
 --- a/mozglue/misc/IntegerPrintfMacros.h
@@ -380,6 +512,168 @@ index 644d2f5467..a8245d12e9 100644
  /* Use GCC built-in functions */
  #define _PR_HAVE_ATOMIC_OPS
  #define _MD_INIT_ATOMIC()
+diff --git a/security/nss/lib/pk11wrap/pk11wrap.gyp b/security/nss/lib/pk11wrap/pk11wrap.gyp
+index 92258cde43..08293cc83b 100644
+--- a/security/nss/lib/pk11wrap/pk11wrap.gyp
++++ b/security/nss/lib/pk11wrap/pk11wrap.gyp
+@@ -21,6 +21,14 @@
+     {
+       'target_name': 'pk11wrap',
+       'type': 'static_library',
++      'conditions': [
++        # Wasm Linux: no shared libraries, softoken is linked into the program.
++        [ 'target_arch=="wasm32"', {
++          'defines': [
++            'NSS_STATIC_SOFTOKEN',
++          ],
++        }],
++      ],
+       'dependencies': [
+         'pk11wrap_base',
+         '<(DEPTH)/exports.gyp:nss_exports',
+diff --git a/security/nss/lib/softoken/softoken.gyp b/security/nss/lib/softoken/softoken.gyp
+index 83413a0884..b3a4a9ada8 100644
+--- a/security/nss/lib/softoken/softoken.gyp
++++ b/security/nss/lib/softoken/softoken.gyp
+@@ -36,8 +36,22 @@
+         'softokn_base',
+         '<(DEPTH)/exports.gyp:nss_exports',
+         '<(DEPTH)/lib/sqlite/sqlite.gyp:sqlite3',
+-        '<(DEPTH)/lib/freebl/freebl.gyp:freebl',
+-      ]
++      ],
++      'conditions': [
++        # Wasm Linux: no shared libraries, softoken and freebl are linked into the program.
++        [ 'target_arch=="wasm32"', {
++          'defines': [
++            'NSS_STATIC_SOFTOKEN',
++          ],
++          'dependencies': [
++            '<(DEPTH)/lib/freebl/freebl.gyp:freebl_static',
++          ],
++        }, {
++          'dependencies': [
++            '<(DEPTH)/lib/freebl/freebl.gyp:freebl',
++          ],
++        }],
++      ],
+     },
+     {
+       'target_name': 'softokn_base',
+diff --git a/third_party/abseil-cpp/absl/base/internal/direct_mmap.h b/third_party/abseil-cpp/absl/base/internal/direct_mmap.h
+index 986a8200ad..d6e5628556 100644
+--- a/third_party/abseil-cpp/absl/base/internal/direct_mmap.h
++++ b/third_party/abseil-cpp/absl/base/internal/direct_mmap.h
+@@ -24,7 +24,7 @@
+ 
+ #include <sys/mman.h>
+ 
+-#ifdef __linux__
++#if defined(__linux__) && !defined(__wasm__)
+ 
+ #include <sys/types.h>
+ #ifdef __BIONIC__
+diff --git a/third_party/abseil-cpp/absl/debugging/internal/examine_stack.cc b/third_party/abseil-cpp/absl/debugging/internal/examine_stack.cc
+index 3dd6ba1a53..92f664d513 100644
+--- a/third_party/abseil-cpp/absl/debugging/internal/examine_stack.cc
++++ b/third_party/abseil-cpp/absl/debugging/internal/examine_stack.cc
+@@ -198,6 +198,9 @@ void* GetProgramCounter(void* const vuc) {
+     return reinterpret_cast<void*>(context->uc_mcontext.cr0_hi);
+ #elif defined(__loongarch__)
+     return reinterpret_cast<void*>(context->uc_mcontext.__pc);
++#elif defined(__wasm__)
++    (void)context;
++    return nullptr;
+ #else
+ #error "Undefined Architecture."
+ #endif
+diff --git a/toolkit/components/remote/moz.build b/toolkit/components/remote/moz.build
+index cd99c3df81..c261f2287a 100644
+--- a/toolkit/components/remote/moz.build
++++ b/toolkit/components/remote/moz.build
+@@ -36,7 +36,7 @@ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "gtk":
+             "RemoteUtils.h",
+         ]
+         CXXFLAGS += CONFIG["MOZ_DBUS_CFLAGS"]
+-    else:
++    elif CONFIG["MOZ_X11"]:
+         SOURCES += [
+             "nsGTKRemoteServer.cpp",
+             "nsXRemoteClient.cpp",
+diff --git a/toolkit/components/remote/nsRemoteService.cpp b/toolkit/components/remote/nsRemoteService.cpp
+index 5c0e3d7562..9fb33fb233 100644
+--- a/toolkit/components/remote/nsRemoteService.cpp
++++ b/toolkit/components/remote/nsRemoteService.cpp
+@@ -7,7 +7,7 @@
+ #  ifdef MOZ_ENABLE_DBUS
+ #    include "nsDBusRemoteServer.h"
+ #    include "nsDBusRemoteClient.h"
+-#  else
++#  elif defined(MOZ_X11)
+ #    include "nsGTKRemoteServer.h"
+ #    include "nsXRemoteClient.h"
+ #  endif
+@@ -195,7 +195,7 @@ nsresult nsRemoteService::SendCommandLine(const nsACString& aProfile,
+ #ifdef MOZ_WIDGET_GTK
+ #  if defined(MOZ_ENABLE_DBUS)
+   client = MakeUnique<nsDBusRemoteClient>(mStartupToken);
+-#  else
++#  elif defined(MOZ_X11)
+   client = MakeUnique<nsXRemoteClient>(mStartupToken);
+ #  endif
+ #elif defined(XP_WIN)
+@@ -257,7 +257,7 @@ void nsRemoteService::StartupServer() {
+ #ifdef MOZ_WIDGET_GTK
+ #  if defined(MOZ_ENABLE_DBUS)
+   mRemoteServer = MakeUnique<nsDBusRemoteServer>();
+-#  else
++#  elif defined(MOZ_X11)
+   mRemoteServer = MakeUnique<nsGTKRemoteServer>();
+ #  endif
+ #elif defined(XP_WIN)
+diff --git a/toolkit/components/resistfingerprinting/nsUserCharacteristics.cpp b/toolkit/components/resistfingerprinting/nsUserCharacteristics.cpp
+index 860631c3c7..73b6053d8e 100644
+--- a/toolkit/components/resistfingerprinting/nsUserCharacteristics.cpp
++++ b/toolkit/components/resistfingerprinting/nsUserCharacteristics.cpp
+@@ -1006,15 +1006,21 @@ static nsCString GetFPUControlState() {
+     case FE_TONEAREST:
+       mode_str = "0";
+       break;
++#ifdef FE_DOWNWARD
+     case FE_DOWNWARD:
+       mode_str = "1";
+       break;
++#endif
++#ifdef FE_UPWARD
+     case FE_UPWARD:
+       mode_str = "2";
+       break;
++#endif
++#ifdef FE_TOWARDZERO
+     case FE_TOWARDZERO:
+       mode_str = "3";
+       break;
++#endif
+   }
+   result.AppendLiteral("std:");
+   result.Append(mode_str);
+diff --git a/toolkit/library/build/dependentlibs.py b/toolkit/library/build/dependentlibs.py
+index f8d25ebe20..04f8191d82 100644
+--- a/toolkit/library/build/dependentlibs.py
++++ b/toolkit/library/build/dependentlibs.py
+@@ -138,6 +138,12 @@ def dependentlibs(lib, libpaths, func):
+ 
+ 
+ def gen_list(output, lib):
++    if substs.get("TARGET_CPU") == "wasm32":
++        # Wasm Linux: libxul is linked into the program, nothing is loaded.
++        with open(output.name + ".gtest", "w"):
++            pass
++        return set()
++
+     libpaths = [os.path.join(substs["DIST"], "bin")]
+     binary_type = get_type(lib)
+     if binary_type == ELF:
 diff --git a/toolkit/moz.configure b/toolkit/moz.configure
 index 593f8b9b9c..ac011aec99 100644
 --- a/toolkit/moz.configure
@@ -393,6 +687,39 @@ index 593f8b9b9c..ac011aec99 100644
      return (
          target.kernel == "Linux" and target.os != "Android" and target.cpu != "riscv64"
      )
+diff --git a/xpcom/glue/standalone/nsXPCOMGlue.cpp b/xpcom/glue/standalone/nsXPCOMGlue.cpp
+index 8a791d65ee..cbf6de9138 100644
+--- a/xpcom/glue/standalone/nsXPCOMGlue.cpp
++++ b/xpcom/glue/standalone/nsXPCOMGlue.cpp
+@@ -363,10 +363,20 @@ class GSliceInit {
+ };
+ #endif
+ 
++#ifdef __wasm__
++// Wasm Linux: libxul is linked into the program.
++extern "C" void XRE_GetBootstrap(mozilla::Bootstrap::UniquePtr& b);
++#endif
++
+ namespace mozilla {
+ 
+ BootstrapResult GetBootstrap(const char* aXPCOMFile,
+                              LibLoadingStrategy aLibLoadingStrategy) {
++#ifdef __wasm__
++  Bootstrap::UniquePtr bootstrap;
++  XRE_GetBootstrap(bootstrap);
++  return bootstrap;
++#else
+ #ifdef MOZ_GSLICE_INIT
+   GSliceInit gSliceInit;
+ #endif
+@@ -459,6 +469,7 @@ BootstrapResult GetBootstrap(const char* aXPCOMFile,
+   (*func)(b);
+ 
+   return b;
++#endif  // __wasm__
+ }
+ 
+ }  // namespace mozilla
 diff --git a/xpcom/reflect/xptcall/md/unix/moz.build b/xpcom/reflect/xptcall/md/unix/moz.build
 index 7cbe99b976..18c229718f 100644
 --- a/xpcom/reflect/xptcall/md/unix/moz.build
