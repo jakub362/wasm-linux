@@ -8,7 +8,7 @@ Firefox (SpiderMonkey for now) for Wasm Linux: docs/FIREFOX-NATIVE.md
 - vendored crates: libc like rust/patches; cc without the rules for another Wasm port of Linux (WALI)
 
 diff --git a/build/moz.configure/flags.configure b/build/moz.configure/flags.configure
-index 4822831ac..afcb91e1b 100644
+index 4822831ac5..afcb91e1ba 100644
 --- a/build/moz.configure/flags.configure
 +++ b/build/moz.configure/flags.configure
 @@ -74,7 +74,11 @@ def link_libstdcxx_statically(
@@ -25,7 +25,7 @@ index 4822831ac..afcb91e1b 100644
      die("Firefox does not support linking statically with libstdc++")
  
 diff --git a/build/moz.configure/init.configure b/build/moz.configure/init.configure
-index a4e6ed9b2..466a3c39d 100644
+index a4e6ed9b24..466a3c39d2 100644
 --- a/build/moz.configure/init.configure
 +++ b/build/moz.configure/init.configure
 @@ -585,7 +585,7 @@ def split_triplet(triplet, allow_wasi=False):
@@ -38,7 +38,7 @@ index a4e6ed9b2..466a3c39d 100644
          endianness = "little"
      else:
 diff --git a/build/moz.configure/rust.configure b/build/moz.configure/rust.configure
-index aad2cbd37..f279be515 100644
+index aad2cbd379..f279be515f 100644
 --- a/build/moz.configure/rust.configure
 +++ b/build/moz.configure/rust.configure
 @@ -438,6 +438,10 @@ def detect_rustc_target(
@@ -53,7 +53,7 @@ index aad2cbd37..f279be515 100644
  
      if rustc_target is None:
 diff --git a/config/external/icu/data/icu_data.S b/config/external/icu/data/icu_data.S
-index d4e6e837f..25c5735cf 100644
+index d4e6e837f0..25c5735cf3 100644
 --- a/config/external/icu/data/icu_data.S
 +++ b/config/external/icu/data/icu_data.S
 @@ -18,7 +18,7 @@
@@ -74,10 +74,22 @@ index d4e6e837f..25c5735cf 100644
  .size ICU_DATA_SYMBOL, . - ICU_DATA_SYMBOL
  #endif
 diff --git a/config/makefiles/rust.mk b/config/makefiles/rust.mk
-index 06893db33..0ba006e7e 100644
+index 06893db33c..27912f89a8 100644
 --- a/config/makefiles/rust.mk
 +++ b/config/makefiles/rust.mk
-@@ -559,7 +559,8 @@ force-cargo-library-build:
+@@ -118,8 +118,11 @@ ifndef rustflags_sancov
+ # Never enable when coverage is enabled to work around https://github.com/rust-lang/rust/issues/90045.
+ ifndef MOZ_CODE_COVERAGE
+ ifeq (,$(findstring gkrust_gtest,$(RUST_LIBRARY_FILE)))
++# (not for the browser on Wasm: linking gkrust that way takes too much memory)
++ifneq ($(TARGET_CPU)$(JS_STANDALONE),wasm32)
+ cargo_rustc_flags += -Clto$(if $(filter full,$(MOZ_LTO_RUST_CROSS)),=fat)
+ endif
++endif
+ # We need -Cembed-bitcode=yes for all crates when using -Clto.
+ RUSTFLAGS += -Cembed-bitcode=yes
+ endif
+@@ -559,7 +562,8 @@ force-cargo-library-build:
  # The check only works when rust code is built with -Clto but without MOZ_LTO_RUST_CROSS.
  # Sanitizers and sancov also fail because compiler-rt hooks network functions.
  ifndef MOZ_PROFILE_GENERATE
@@ -87,8 +99,24 @@ index 06893db33..0ba006e7e 100644
  ifeq (,$(rustflags_sancov)$(MOZ_ASAN)$(MOZ_TSAN)$(MOZ_UBSAN))
  ifndef MOZ_LTO_RUST_CROSS
  ifneq (,$(filter -Clto,$(cargo_rustc_flags)))
+diff --git a/gfx/wr/swgl/build.rs b/gfx/wr/swgl/build.rs
+index 66e22ce7d5..8b498c6f4c 100644
+--- a/gfx/wr/swgl/build.rs
++++ b/gfx/wr/swgl/build.rs
+@@ -241,6 +241,11 @@ fn main() {
+         }
+     }
+ 
++    // Wasm: SWGL is written with vector types, so let them be the processor's.
++    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
++        build.flag("-msimd128");
++    }
++
+     build
+         .file("src/gl.cc")
+         .define("_GLIBCXX_USE_CXX11_ABI", Some("0"))
 diff --git a/js/src/gc/Memory.cpp b/js/src/gc/Memory.cpp
-index 76dad2326..71f3bb6f7 100644
+index 76dad23260..71f3bb6f78 100644
 --- a/js/src/gc/Memory.cpp
 +++ b/js/src/gc/Memory.cpp
 @@ -616,6 +616,17 @@ void* MapAlignedPages(size_t length, size_t alignment,
@@ -139,7 +167,7 @@ index 76dad2326..71f3bb6f7 100644
    MOZ_RELEASE_ASSERT(mprotect(region, length, int(prot)) == 0);
  #endif
 diff --git a/js/src/vm/ArrayBufferObject.cpp b/js/src/vm/ArrayBufferObject.cpp
-index bd301b0c8..e67012d1e 100644
+index bd301b0c83..e67012d1ea 100644
 --- a/js/src/vm/ArrayBufferObject.cpp
 +++ b/js/src/vm/ArrayBufferObject.cpp
 @@ -16,7 +16,7 @@
@@ -188,7 +216,7 @@ index bd301b0c8..e67012d1e 100644
  #else  // !XP_WIN
    void* data = MozTaggedAnonymousMmap(addr, byteLen, PROT_READ | PROT_WRITE,
 diff --git a/js/src/vm/JSONPrinter.cpp b/js/src/vm/JSONPrinter.cpp
-index 717f4b324..15a1d62d2 100644
+index 717f4b324f..15a1d62d2e 100644
 --- a/js/src/vm/JSONPrinter.cpp
 +++ b/js/src/vm/JSONPrinter.cpp
 @@ -197,7 +197,7 @@ void JSONPrinter::property(const char* name, uint64_t value) {
@@ -201,7 +229,7 @@ index 717f4b324..15a1d62d2 100644
    propertyName(name);
    out_.printf("%zu", value);
 diff --git a/js/src/vm/JSONPrinter.h b/js/src/vm/JSONPrinter.h
-index 5bb644102..f26ac54ef 100644
+index 5bb6441023..f26ac54ef7 100644
 --- a/js/src/vm/JSONPrinter.h
 +++ b/js/src/vm/JSONPrinter.h
 @@ -51,7 +51,7 @@ class JSONPrinter {
@@ -214,7 +242,7 @@ index 5bb644102..f26ac54ef 100644
    // uint64_t is long long unsigned. Everywhere else, size_t matches either
    // uint32_t or uint64_t.
 diff --git a/js/src/vm/PortableBaselineInterpret.cpp b/js/src/vm/PortableBaselineInterpret.cpp
-index deb4920a1..72821d899 100644
+index deb4920a1c..72821d8991 100644
 --- a/js/src/vm/PortableBaselineInterpret.cpp
 +++ b/js/src/vm/PortableBaselineInterpret.cpp
 @@ -100,7 +100,7 @@ static const bool kHybridICsInterp = PBL_HYBRID_ICS_DEFAULT;
@@ -245,7 +273,7 @@ index deb4920a1..72821d899 100644
  #endif
  
 diff --git a/js/src/vm/SharedArrayObject.cpp b/js/src/vm/SharedArrayObject.cpp
-index 01c8763fa..12007d336 100644
+index 01c8763fa6..12007d3368 100644
 --- a/js/src/vm/SharedArrayObject.cpp
 +++ b/js/src/vm/SharedArrayObject.cpp
 @@ -226,7 +226,7 @@ void WasmSharedArrayRawBuffer::discard(size_t byteOffset, size_t byteLen) {
@@ -258,7 +286,7 @@ index 01c8763fa..12007d336 100644
  #else  // !XP_WIN
    void* data = MozTaggedAnonymousMmap(
 diff --git a/mfbt/Assertions.h b/mfbt/Assertions.h
-index 5518bff6b..5885ad882 100644
+index 5518bff6bd..5885ad8824 100644
 --- a/mfbt/Assertions.h
 +++ b/mfbt/Assertions.h
 @@ -244,7 +244,7 @@ MOZ_ReportAssertionFailure(const char* aStr, const char* aFilename,
@@ -271,7 +299,7 @@ index 5518bff6b..5885ad882 100644
  #  define MOZ_REALLY_CRASH(line) __builtin_trap()
  
 diff --git a/mfbt/Poison.cpp b/mfbt/Poison.cpp
-index b46c57ff0..a8578425d 100644
+index b46c57ff05..a8578425d4 100644
 --- a/mfbt/Poison.cpp
 +++ b/mfbt/Poison.cpp
 @@ -14,7 +14,7 @@
@@ -293,7 +321,7 @@ index b46c57ff0..a8578425d 100644
  #  define RESERVE_FAILED 0
  
 diff --git a/mozglue/misc/IntegerPrintfMacros.h b/mozglue/misc/IntegerPrintfMacros.h
-index b2167eca4..c7a25787d 100644
+index b2167eca49..c7a25787dd 100644
 --- a/mozglue/misc/IntegerPrintfMacros.h
 +++ b/mozglue/misc/IntegerPrintfMacros.h
 @@ -79,4 +79,20 @@
@@ -317,8 +345,345 @@ index b2167eca4..c7a25787d 100644
 +#endif
 +
  #endif /* mozilla_IntegerPrintfMacros_h_ */
+diff --git a/nsprpub/pr/include/md/_linux.cfg b/nsprpub/pr/include/md/_linux.cfg
+index f92f1b44b3..6bb478410f 100644
+--- a/nsprpub/pr/include/md/_linux.cfg
++++ b/nsprpub/pr/include/md/_linux.cfg
+@@ -1023,7 +1023,7 @@
+ #define PR_BYTES_PER_WORD_LOG2   2
+ #define PR_BYTES_PER_DWORD_LOG2  3
+ 
+-#elif defined(__riscv) && (__riscv_xlen == 32)
++#elif (defined(__riscv) && (__riscv_xlen == 32)) || defined(__wasm32__)
+ 
+ #undef  IS_BIG_ENDIAN
+ #define IS_LITTLE_ENDIAN 1
+diff --git a/nsprpub/pr/include/md/_linux.h b/nsprpub/pr/include/md/_linux.h
+index 644d2f5467..a8245d12e9 100644
+--- a/nsprpub/pr/include/md/_linux.h
++++ b/nsprpub/pr/include/md/_linux.h
+@@ -56,6 +56,8 @@
+ #define _PR_SI_ARCHITECTURE "m32r"
+ #elif defined(__or1k__)
+ #define _PR_SI_ARCHITECTURE "or1k"
++#elif defined(__wasm32__)
++#define _PR_SI_ARCHITECTURE "wasm32"
+ #elif defined(__riscv) && (__riscv_xlen == 32)
+ #define _PR_SI_ARCHITECTURE "riscv32"
+ #elif defined(__riscv) && (__riscv_xlen == 64)
+@@ -201,7 +203,7 @@ extern PRInt32 _PR_ppc_AtomicSet(PRInt32 *val, PRInt32 newval);
+ #define _MD_ATOMIC_SET(ptr, nv) __sync_lock_test_and_set(ptr, nv)
+ #endif
+ 
+-#if defined(__riscv) && defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
++#if (defined(__riscv) || defined(__wasm32__)) && defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
+ /* Use GCC built-in functions */
+ #define _PR_HAVE_ATOMIC_OPS
+ #define _MD_INIT_ATOMIC()
+diff --git a/toolkit/moz.configure b/toolkit/moz.configure
+index 593f8b9b9c..ac011aec99 100644
+--- a/toolkit/moz.configure
++++ b/toolkit/moz.configure
+@@ -240,6 +240,8 @@ imply_option("--enable-replace-malloc", dmd, when=compile_environment)
+ # ==============================================================
+ @depends(target)
+ def midir_linux_support(target):
++    if target.cpu == "wasm32":
++        return False  # no ALSA on Wasm Linux
+     return (
+         target.kernel == "Linux" and target.os != "Android" and target.cpu != "riscv64"
+     )
+diff --git a/xpcom/reflect/xptcall/md/unix/moz.build b/xpcom/reflect/xptcall/md/unix/moz.build
+index 7cbe99b976..18c229718f 100644
+--- a/xpcom/reflect/xptcall/md/unix/moz.build
++++ b/xpcom/reflect/xptcall/md/unix/moz.build
+@@ -48,6 +48,9 @@ if CONFIG["OS_ARCH"] in ("Linux", "FreeBSD"):
+             "xptcstubs_ipf64.cpp",
+         ]
+ 
++if CONFIG["TARGET_CPU"] == "wasm32":
++    SOURCES += ["xptcinvoke_wasm.cpp", "xptcstubs_wasm.cpp"]
++
+ if CONFIG["TARGET_CPU"] == "Alpha":
+     if CONFIG["OS_ARCH"] in ("Linux", "FreeBSD", "NetBSD"):
+         SOURCES += [
+diff --git a/xpcom/reflect/xptcall/md/unix/xptcall_wasm.h b/xpcom/reflect/xptcall/md/unix/xptcall_wasm.h
+new file mode 100644
+index 0000000000..2253c5506a
+--- /dev/null
++++ b/xpcom/reflect/xptcall/md/unix/xptcall_wasm.h
+@@ -0,0 +1,27 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/*
++ * xptcall on Wasm. A Wasm function can't look at arguments it wasn't declared
++ * with, and a call with another type than the function's traps. The program is
++ * therefore linked with function pointer cast emulation (WL_FPCAST in the Wasm
++ * Linux toolchain): when an indirect call has another type than the function,
++ * the arguments are passed as 24 64-bit integers, each one the bits of the value.
++ * So a method can be called with integers only, and a method declared with
++ * integers only gets whatever its caller passes.
++ */
++
++#ifndef xptcall_wasm_h_
++#define xptcall_wasm_h_
++
++#include <stdint.h>
++
++// All parameters of the common type but "this".
++#define XPTC_WASM_COUNT 23
++#define XPTC_WASM_PARAMS \
++  uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9, uint64_t a10, uint64_t a11, uint64_t a12, uint64_t a13, uint64_t a14, uint64_t a15, uint64_t a16, uint64_t a17, uint64_t a18, uint64_t a19, uint64_t a20, uint64_t a21, uint64_t a22, uint64_t a23
++#define XPTC_WASM_NAMES \
++  a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23
++
++#endif
+diff --git a/xpcom/reflect/xptcall/md/unix/xptcinvoke_wasm.cpp b/xpcom/reflect/xptcall/md/unix/xptcinvoke_wasm.cpp
+new file mode 100644
+index 0000000000..2e0d236091
+--- /dev/null
++++ b/xpcom/reflect/xptcall/md/unix/xptcinvoke_wasm.cpp
+@@ -0,0 +1,65 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++// Invokes XPCOM methods on native objects: see xptcall_wasm.h.
++
++#include "xptcprivate.h"
++
++#include <string.h>
++
++static uint64_t ToBits(const nsXPTCVariant& s) {
++  if (s.IsIndirect()) {
++    return uint64_t(uintptr_t(&s.val));
++  }
++  switch (s.type) {
++    case nsXPTType::T_I8:
++      return uint32_t(int32_t(s.val.i8));
++    case nsXPTType::T_I16:
++      return uint32_t(int32_t(s.val.i16));
++    case nsXPTType::T_I32:
++      return uint32_t(s.val.i32);
++    case nsXPTType::T_I64:
++      return uint64_t(s.val.i64);
++    case nsXPTType::T_U8:
++      return s.val.u8;
++    case nsXPTType::T_U16:
++      return s.val.u16;
++    case nsXPTType::T_U32:
++      return s.val.u32;
++    case nsXPTType::T_U64:
++      return s.val.u64;
++    case nsXPTType::T_FLOAT: {
++      uint32_t bits;
++      memcpy(&bits, &s.val.f, sizeof bits);
++      return bits;
++    }
++    case nsXPTType::T_DOUBLE: {
++      uint64_t bits;
++      memcpy(&bits, &s.val.d, sizeof bits);
++      return bits;
++    }
++    case nsXPTType::T_BOOL:
++      return s.val.b;
++    case nsXPTType::T_CHAR:
++      return uint32_t(int32_t(s.val.c));
++    case nsXPTType::T_WCHAR:
++      return uint32_t(s.val.wc);
++    default:
++      return uint64_t(uintptr_t(s.val.p));
++  }
++}
++
++EXPORT_XPCOM_API(nsresult)
++NS_InvokeByIndex(nsISupports* that, uint32_t methodIndex, uint32_t paramCount,
++                 nsXPTCVariant* params) {
++  using Method = uint64_t (*)(uint64_t self, XPTC_WASM_PARAMS);
++
++  MOZ_RELEASE_ASSERT(paramCount <= XPTC_WASM_COUNT);
++  uint64_t a[XPTC_WASM_COUNT] = {};
++  for (uint32_t i = 0; i < paramCount; i++) {
++    a[i] = ToBits(params[i]);
++  }
++  Method method = (*reinterpret_cast<Method**>(that))[methodIndex];
++  return nsresult(uint32_t(method(uint64_t(uintptr_t(that)), a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16], a[17], a[18], a[19], a[20], a[21], a[22])));
++}
+diff --git a/xpcom/reflect/xptcall/md/unix/xptcstubs_wasm.cpp b/xpcom/reflect/xptcall/md/unix/xptcstubs_wasm.cpp
+new file mode 100644
+index 0000000000..3db325b61c
+--- /dev/null
++++ b/xpcom/reflect/xptcall/md/unix/xptcstubs_wasm.cpp
+@@ -0,0 +1,100 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++// Implements XPCOM methods in JavaScript: see xptcall_wasm.h.
++
++#include "xptcprivate.h"
++
++#include <string.h>
++
++static nsresult PrepareAndDispatch(nsXPTCStubBase* self, uint32_t methodIndex,
++                                   const uint64_t* args) {
++  nsXPTCMiniVariant paramBuffer[PARAM_BUFFER_COUNT];
++  const nsXPTMethodInfo* info;
++
++  self->mEntry->GetMethodInfo(uint16_t(methodIndex), &info);
++
++  const uint32_t paramCount = info->ParamCount();
++  const uint8_t indexOfJSContext = info->IndexOfJSContext();
++  MOZ_RELEASE_ASSERT(paramCount < XPTC_WASM_COUNT);
++
++  for (uint32_t i = 0; i < paramCount; i++) {
++    const nsXPTParamInfo& param = info->Param(i);
++    const nsXPTType& type = param.GetType();
++    nsXPTCMiniVariant* dp = &paramBuffer[i];
++
++    if (i == indexOfJSContext) {
++      args++;
++    }
++    const uint64_t value = *args++;
++
++    if (param.IsOut() || !type.IsArithmetic()) {
++      dp->val.p = reinterpret_cast<void*>(uintptr_t(value));
++      continue;
++    }
++
++    switch (type) {
++      case nsXPTType::T_I8:
++        dp->val.i8 = int8_t(value);
++        break;
++      case nsXPTType::T_I16:
++        dp->val.i16 = int16_t(value);
++        break;
++      case nsXPTType::T_I32:
++        dp->val.i32 = int32_t(value);
++        break;
++      case nsXPTType::T_I64:
++        dp->val.i64 = int64_t(value);
++        break;
++      case nsXPTType::T_U8:
++        dp->val.u8 = uint8_t(value);
++        break;
++      case nsXPTType::T_U16:
++        dp->val.u16 = uint16_t(value);
++        break;
++      case nsXPTType::T_U32:
++        dp->val.u32 = uint32_t(value);
++        break;
++      case nsXPTType::T_U64:
++        dp->val.u64 = value;
++        break;
++      case nsXPTType::T_FLOAT: {
++        const uint32_t bits = uint32_t(value);
++        memcpy(&dp->val.f, &bits, sizeof bits);
++        break;
++      }
++      case nsXPTType::T_DOUBLE:
++        memcpy(&dp->val.d, &value, sizeof value);
++        break;
++      case nsXPTType::T_BOOL:
++        dp->val.b = bool(uint8_t(value));
++        break;
++      case nsXPTType::T_CHAR:
++        dp->val.c = char(value);
++        break;
++      case nsXPTType::T_WCHAR:
++        dp->val.wc = wchar_t(value);
++        break;
++      default:
++        NS_ERROR("bad type");
++        break;
++    }
++  }
++
++  return self->mOuter->CallMethod(uint16_t(methodIndex), info, paramBuffer);
++}
++
++#define STUB_ENTRY(n)                                   \
++  nsresult nsXPTCStubBase::Stub##n(XPTC_WASM_PARAMS) {  \
++    const uint64_t args[] = {XPTC_WASM_NAMES};          \
++    return PrepareAndDispatch(this, n, args);           \
++  }
++
++#define SENTINEL_ENTRY(n)                        \
++  nsresult nsXPTCStubBase::Sentinel##n() {       \
++    NS_ERROR("nsXPTCStubBase::Sentinel called"); \
++    return NS_ERROR_NOT_IMPLEMENTED;             \
++  }
++
++#include "xptcstubsdef.inc"
+diff --git a/xpcom/reflect/xptcall/xptcprivate.h b/xpcom/reflect/xptcall/xptcprivate.h
+index d3d3d4d25e..96ec7cbac5 100644
+--- a/xpcom/reflect/xptcall/xptcprivate.h
++++ b/xpcom/reflect/xptcall/xptcprivate.h
+@@ -9,7 +9,11 @@
+ 
+ #include "xptcall.h"
+ 
+-#if !defined(__ia64) || \
++#if defined(__wasm__)
++// See md/unix/xptcall_wasm.h
++#  include "md/unix/xptcall_wasm.h"
++#  define STUB_ENTRY(n) NS_IMETHOD Stub##n(XPTC_WASM_PARAMS) = 0;
++#elif !defined(__ia64) || \
+     (!defined(__hpux) && !defined(__linux__) && !defined(__FreeBSD__))
+ #  define STUB_ENTRY(n) NS_IMETHOD Stub##n() = 0;
+ #else
+@@ -28,7 +32,9 @@ class nsIXPTCStubBase : public nsISupports {
+ #undef STUB_ENTRY
+ #undef SENTINEL_ENTRY
+ 
+-#if !defined(__ia64) || \
++#if defined(__wasm__)
++#  define STUB_ENTRY(n) NS_IMETHOD Stub##n(XPTC_WASM_PARAMS) override;
++#elif !defined(__ia64) || \
+     (!defined(__hpux) && !defined(__linux__) && !defined(__FreeBSD__))
+ #  define STUB_ENTRY(n) NS_IMETHOD Stub##n() override;
+ #else
+diff --git a/third_party/rust/cc/src/lib.rs b/third_party/rust/cc/src/lib.rs
+index d4c2fe3818..6e6f79870e 100644
+--- a/third_party/rust/cc/src/lib.rs
++++ b/third_party/rust/cc/src/lib.rs
+@@ -1495,12 +1495,6 @@ impl Build {
+                             self.get_raw_target()?
+                         ));
+                     }
+-                } else if target.os == "linux" {
+-                    let musl_sysroot = self.wasm_musl_sysroot().unwrap();
+-                    self.cargo_output.print_metadata(&format_args!(
+-                        "cargo:rustc-flags=-L {}/lib -lstatic=c++ -lstatic=c++abi",
+-                        Path::new(&musl_sysroot).display(),
+-                    ));
+                 }
+             }
+         }
+@@ -2227,10 +2221,7 @@ impl Build {
+                         for x in &["wasm-exceptions", "declspec"] {
+                             cmd.push_cc_arg(format!("-f{x}").into());
+                         }
+-                        let musl_sysroot = self.wasm_musl_sysroot().unwrap();
+-                        cmd.push_cc_arg(
+-                            format!("--sysroot={}", Path::new(&musl_sysroot).display()).into(),
+-                        );
++                        // Wasm Linux: pkgtools/wasm-cc knows its sysroot
+                         cmd.push_cc_arg("-pthread".into());
+                     }
+                     // Pass `--target` with the LLVM target to configure Clang for cross-compiling.
+@@ -4051,6 +4042,7 @@ impl Build {
+         version
+     }
+ 
++    #[allow(dead_code)]
+     fn wasm_musl_sysroot(&self) -> Result<Arc<OsStr>, Error> {
+         if let Some(musl_sysroot_path) = self.getenv("WASM_MUSL_SYSROOT") {
+             Ok(musl_sysroot_path)
 diff --git a/third_party/rust/libc/build.rs b/third_party/rust/libc/build.rs
-index 5eb2de351..fef7bc10f 100644
+index 5eb2de351d..fef7bc10fa 100644
 --- a/third_party/rust/libc/build.rs
 +++ b/third_party/rust/libc/build.rs
 @@ -52,7 +52,7 @@ const CHECK_CFG_EXTRA: &[(&str, &[&str])] = &[
@@ -340,7 +705,7 @@ index 5eb2de351..fef7bc10f 100644
      }
  
 diff --git a/third_party/rust/libc/src/unix/linux_like/linux/mod.rs b/third_party/rust/libc/src/unix/linux_like/linux/mod.rs
-index dacd357bb..ee0538f5e 100644
+index dacd357bbb..ee0538f5e7 100644
 --- a/third_party/rust/libc/src/unix/linux_like/linux/mod.rs
 +++ b/third_party/rust/libc/src/unix/linux_like/linux/mod.rs
 @@ -4206,6 +4206,7 @@ extern "C" {
@@ -352,7 +717,7 @@ index dacd357bb..ee0538f5e 100644
      pub fn sched_setaffinity(
          pid: crate::pid_t,
 diff --git a/third_party/rust/libc/src/unix/linux_like/linux/musl/b32/mod.rs b/third_party/rust/libc/src/unix/linux_like/linux/musl/b32/mod.rs
-index ac76d3c65..9bbf79dfe 100644
+index ac76d3c659..9bbf79dfe6 100644
 --- a/third_party/rust/libc/src/unix/linux_like/linux/musl/b32/mod.rs
 +++ b/third_party/rust/libc/src/unix/linux_like/linux/musl/b32/mod.rs
 @@ -25,7 +25,10 @@ pub const __SIZEOF_PTHREAD_MUTEX_T: usize = 24;
@@ -369,7 +734,7 @@ index ac76d3c65..9bbf79dfe 100644
      } else if #[cfg(any(target_arch = "mips"))] {
 diff --git a/third_party/rust/libc/src/unix/linux_like/linux/musl/b32/wasm32/mod.rs b/third_party/rust/libc/src/unix/linux_like/linux/musl/b32/wasm32/mod.rs
 new file mode 100644
-index 000000000..f76e29225
+index 0000000000..f76e292259
 --- /dev/null
 +++ b/third_party/rust/libc/src/unix/linux_like/linux/musl/b32/wasm32/mod.rs
 @@ -0,0 +1,638 @@
@@ -1012,7 +1377,7 @@ index 000000000..f76e29225
 +pub const SYS_futex: c_long = SYS_futex_time64;
 +pub const SYS_sched_rr_get_interval: c_long = SYS_sched_rr_get_interval_time64;
 diff --git a/third_party/rust/libc/src/unix/linux_like/linux/musl/mod.rs b/third_party/rust/libc/src/unix/linux_like/linux/musl/mod.rs
-index 59fe8a419..21322feb8 100644
+index 59fe8a4192..21322feb8d 100644
 --- a/third_party/rust/libc/src/unix/linux_like/linux/musl/mod.rs
 +++ b/third_party/rust/libc/src/unix/linux_like/linux/musl/mod.rs
 @@ -894,8 +894,6 @@ cfg_if! {
@@ -1033,10 +1398,21 @@ index 59fe8a419..21322feb8 100644
      ))] {
          mod b32;
 diff --git a/third_party/rust/libc/src/unix/mod.rs b/third_party/rust/libc/src/unix/mod.rs
-index 5f23744d2..a6de03a4d 100644
+index 5f23744d27..a721348382 100644
 --- a/third_party/rust/libc/src/unix/mod.rs
 +++ b/third_party/rust/libc/src/unix/mod.rs
-@@ -492,6 +492,8 @@ cfg_if! {
+@@ -80,7 +80,9 @@ s! {
+         pub tv_nsec: i64,
+         #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "32")))]
+         pub tv_nsec: c_long,
+-        #[cfg(all(musl32_time64, target_endian = "little"))]
++        // Not on wasm32: i64 is aligned to 8 there, so the size is right without it, and crates write
++        // timespec { tv_sec, tv_nsec }, which a private field forbids.
++        #[cfg(all(musl32_time64, target_endian = "little", not(target_arch = "wasm32")))]
+         __pad0: Padding<u32>,
+     }
+ 
+@@ -492,6 +494,8 @@ cfg_if! {
          #[link(name = "dl", cfg(not(target_feature = "crt-static")))]
          #[link(name = "c", cfg(not(target_feature = "crt-static")))]
          extern "C" {}
@@ -1045,38 +1421,3 @@ index 5f23744d2..a6de03a4d 100644
      } else if #[cfg(any(target_env = "musl", target_env = "ohos"))] {
          #[cfg_attr(
              feature = "rustc-dep-of-std",
---- a/third_party/rust/cc/src/lib.rs
-+++ b/third_party/rust/cc/src/lib.rs
-@@ -1495,12 +1495,6 @@
-                             self.get_raw_target()?
-                         ));
-                     }
--                } else if target.os == "linux" {
--                    let musl_sysroot = self.wasm_musl_sysroot().unwrap();
--                    self.cargo_output.print_metadata(&format_args!(
--                        "cargo:rustc-flags=-L {}/lib -lstatic=c++ -lstatic=c++abi",
--                        Path::new(&musl_sysroot).display(),
--                    ));
-                 }
-             }
-         }
-@@ -2227,10 +2221,7 @@
-                         for x in &["wasm-exceptions", "declspec"] {
-                             cmd.push_cc_arg(format!("-f{x}").into());
-                         }
--                        let musl_sysroot = self.wasm_musl_sysroot().unwrap();
--                        cmd.push_cc_arg(
--                            format!("--sysroot={}", Path::new(&musl_sysroot).display()).into(),
--                        );
-+                        // Wasm Linux: pkgtools/wasm-cc knows its sysroot
-                         cmd.push_cc_arg("-pthread".into());
-                     }
-                     // Pass `--target` with the LLVM target to configure Clang for cross-compiling.
-@@ -4051,6 +4042,7 @@
-         version
-     }
- 
-+    #[allow(dead_code)]
-     fn wasm_musl_sysroot(&self) -> Result<Arc<OsStr>, Error> {
-         if let Some(musl_sysroot_path) = self.getenv("WASM_MUSL_SYSROOT") {
-             Ok(musl_sysroot_path)
