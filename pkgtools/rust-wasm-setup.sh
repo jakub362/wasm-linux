@@ -9,8 +9,9 @@ export WL_HOME
 R="$WL_OUT/rust"
 [ -f "$R/.ready" ] && exit 0
 mkdir -p "$R"
+. "$here/rust-wasm-env.sh"
 
-rustup component add rust-src >/dev/null 2>&1 || true
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src >/dev/null 2>&1 || true
 sysroot=$(rustc --print sysroot)
 srcroot="$sysroot/lib/rustlib/src/rust"
 [ -d "$srcroot/library" ] || { echo "rust-src not installed" >&2; exit 1; }

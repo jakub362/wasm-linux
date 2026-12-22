@@ -1,0 +1,68 @@
+# SpiderMonkey, Firefox's JavaScript engine, as a native Wasm program: the js shell (docs/FIREFOX-NATIVE.md, stage 3).
+# No machine code JIT (a Wasm program can't make any), but Mozilla's Portable Baseline Interpreter.
+# Needs clang 19, rustup and some 6 GB of disk; from Firefox's own source, the version the browser is meant to be.
+name=spidermonkey
+version=153.9.0
+mode=native
+desc="JavaScript shell (js) with Firefox's engine, SpiderMonkey"
+depends=""
+makedepends="libcxx"
+source="https://deb.debian.org/debian/pool/main/f/firefox-esr/firefox-esr_153.9.0esr.orig.tar.xz|6e7a8c0f8827b14f9eddd771b4b991f540fab18df5f703f257aa63b2af27d6e1"
+
+build() {
+	patch -p1 -s < "$recipedir/../../patches/firefox/0001-wasm-linux.patch" || return 1
+	# cargo compares vendored crates with their checksums: not for the two that are patched
+	for c in cc libc; do
+		sed -i 's/"files":{[^}]*}/"files":{}/' "third_party/rust/$c/.cargo-checksum.json" || return 1
+	done
+	. "$WL_HOME/pkgtools/rust-wasm-env.sh"
+	. "$WL_HOME/pkgtools/clang19-env.sh" || return 1
+	"$WL_HOME/pkgtools/rust-wasm-sysroot.sh" || return 1
+	[ -x "$WL_HOST/cbindgen/bin/cbindgen" ] ||
+		cargo install --quiet cbindgen --version 0.29.4 --locked --root "$WL_HOST/cbindgen" || return 1
+	cat > mozconfig <<EOT
+export CC=$WL_HOME/pkgtools/wasm-cc
+export CXX=$WL_HOME/pkgtools/wasm-c++
+export HOST_CC=$CLANG19_HOST/clang
+export HOST_CXX=$CLANG19_HOST/clang++
+export RUSTC=$WL_OUT/rust/bin/rustc
+export CBINDGEN=$WL_HOST/cbindgen/bin/cbindgen
+export AR=$REAL_LLVM/llvm-ar
+export NM=$REAL_LLVM/llvm-nm
+export RANLIB=$REAL_LLVM/llvm-ranlib
+export OBJCOPY=$REAL_LLVM/llvm-objcopy
+mk_add_options MOZ_OBJDIR=$PWD/obj
+mk_add_options MOZ_MAKE_FLAGS=-j$WL_JOBS
+ac_add_options --enable-application=js
+ac_add_options --target=wasm32-unknown-linux-musl
+ac_add_options --disable-bootstrap
+ac_add_options --without-sysroot
+ac_add_options --disable-jit
+ac_add_options --enable-portable-baseline-interp
+ac_add_options --enable-portable-baseline-interp-force
+ac_add_options --disable-jemalloc
+ac_add_options --disable-shared-js
+ac_add_options --disable-tests
+ac_add_options --disable-debug
+ac_add_options --enable-optimize=-O2
+ac_add_options --disable-debug-symbols
+ac_add_options --disable-hardening
+ac_add_options --disable-readline
+ac_add_options --without-system-zlib
+EOT
+	(
+		unset CC CXX CFLAGS CXXFLAGS CPPFLAGS LDFLAGS AR NM RANLIB RUSTFLAGS PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR
+		# CXXSTDLIB: the wrapper links libc++ itself, crates shouldn't
+		export MOZCONFIG="$PWD/mozconfig" MOZBUILD_STATE_PATH="$PWD/_state" CXXSTDLIB="" \
+			MACH_BUILD_PYTHON_NATIVE_PACKAGE_SOURCE=none
+		mkdir -p _state && ./mach build
+	) || return 1
+	"$REAL_LLVM/llvm-objcopy" --strip-all obj/dist/bin/js js.stripped || return 1
+	# the source and objects are 6 GB, and CI machines are small
+	find . -mindepth 1 -maxdepth 1 ! -name js.stripped -exec rm -rf {} +
+}
+
+package() {
+	install -Dm755 js.stripped "$pkgdir/usr/bin/js"
+	install -Dm644 "$recipedir/src/jstest.js" "$pkgdir/usr/share/js/jstest.js"
+}

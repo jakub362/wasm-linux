@@ -78,10 +78,11 @@ build_rt() {
 	$cc $flags -c "$src/dlfcn.c" -o "$rt/dlfcn.o" || return 1
 	$cc $flags -c "$src/fork.c" -o "$rt/fork.o" || return 1
 	$cc $flags -c "$src/syscall.c" -o "$rt/syscall.o" || return 1
+	$cc $flags -c "$src/unwind.c" -o "$rt/unwind.o" || return 1
 	$cc $flags -c "$src/cpp_exception.S" -o "$rt/cpp_exception.o" 2>/dev/null
 	rm -f "$rt/libwlrt.a"
 	"$REAL_LLVM/llvm-ar" rcs "$rt/libwlrt.a" "$rt/sjlj.o" "$rt/c_longjmp.o" "$rt/main_void.o" "$rt/start_init.o" \
-		"$rt/cpp_exception.o" "$rt/wlmod.o" "$rt/dlfcn.o" "$rt/fork.o" "$rt/syscall.o"
+		"$rt/cpp_exception.o" "$rt/wlmod.o" "$rt/dlfcn.o" "$rt/fork.o" "$rt/syscall.o" "$rt/unwind.o"
 	log "runtime library: $rt/libwlrt.a"
 }
 
@@ -424,9 +425,11 @@ make_image() {
 	toolchain_env
 	"$CC" -O2 -o "$stage/usr/libexec/pkg/pkgfetch" "$WL_HOME/pkgtools/pkgfetch.c" || die "pkgfetch didn't build"
 	rm -rf "$WL_OUT/pkgs" && mkdir -p "$WL_OUT/pkgs"
-	for f in "$REPO"/*.pkg; do
-		n=$(sed -n "s/^\([^|]*\)|.*/\1/p" "$REPO/$(basename "$f" | sed "s/-[^-]*\.pkg$//").meta" 2>/dev/null)
-		[ -f "$REPO/$(basename "$f" | sed "s/-[^-]*\.pkg$//").nobundle" ] || cp "$f" "$WL_OUT/pkgs/"
+	# Names and versions come from the .meta files: a version can have a dash in it (blink-1.10.0-git.pkg).
+	local m n v
+	for m in "$REPO"/*.meta; do
+		IFS='|' read -r n v _ < "$m" || [ -n "$n" ] || die "$m is empty"
+		[ -f "$REPO/$n.nobundle" ] || cp "$REPO/$n-$v.pkg" "$WL_OUT/pkgs/" || die "$n-$v.pkg is missing"
 	done
 	(cd "$stage" && find . | cpio --quiet -o -H newc -R 0:0) | gzip -9 > "$WL_OUT/pkg-repo.cpio.gz"
 	log "image: $WL_OUT/pkg-repo.cpio.gz ($(stat -c %s "$WL_OUT/pkg-repo.cpio.gz") bytes), packages in $WL_OUT/pkgs ($(du -sh "$WL_OUT/pkgs" | cut -f1))"

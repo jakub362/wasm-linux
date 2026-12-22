@@ -37,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q cmake ninja-build pkg-config patch python3 python3-pip python3-pil build-essential gettext \
-            flex bison bc rsync cpio gzip unzip curl libexpat1-dev xkb-data hwdata gperf libglib2.0-dev-bin
+            flex bison bc rsync cpio gzip unzip curl libexpat1-dev xkb-data hwdata gperf libglib2.0-dev-bin clang-19 lld-19 llvm-19 m4
           pip install --user --break-system-packages "meson>=1.4" "cmake==3.31.6" mako pyyaml packaging
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
@@ -100,7 +100,7 @@ jobs:
         run: ./build.sh packages
         env:
           # work in progress: they may fail without blocking the other packages (docs: README, Discover)
-          WL_ALLOW_FAIL: "discover kirigami-addons firefox"
+          WL_ALLOW_FAIL: "discover kirigami-addons firefox spidermonkey"
 
       # The full log needs a GitHub login; annotations don't. Put the tail of
       # each failing recipe's build log in one, so the cause is visible on

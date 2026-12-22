@@ -34,7 +34,8 @@ c="$R/stdcrate"
 rm -rf "$c"; mkdir -p "$c/src"
 printf '[package]\nname = "stdcrate"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\n[profile.release]\npanic = "abort"\n' > "$c/Cargo.toml"
 : > "$c/src/lib.rs"
-(cd "$c" && RUSTC="$R/bin/rustc" WL_RUST_TARGET=$T "$here/wasm-cargo" build --release)
+# With LLVM bitcode inside, like the std rustup installs: a project that links with LTO reads it (Firefox does).
+(cd "$c" && RUSTFLAGS="-Cembed-bitcode=yes" RUSTC="$R/bin/rustc" WL_RUST_TARGET=$T "$here/wasm-cargo" build --release)
 cp "$c/target/$T/release/deps/"*.rlib "$s/lib/rustlib/$T/lib/"
 rm -f "$s/lib/rustlib/$T/lib/libstdcrate"*
 

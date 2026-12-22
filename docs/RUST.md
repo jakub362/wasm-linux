@@ -23,5 +23,8 @@ Checked in the guest by `rust/test-hello` (`rusthello a 'b c'`): arguments, a mu
 variables with and without timeout, channels, HashMap, file metadata and times, directories, error codes, Unix sockets.
 Structure sizes compared between C and Rust: `stat`, `timespec`, `sockaddr_storage`, `dirent`, `termios`, `pthread_mutex_t`.
 
-Known gaps: panic=abort only (unwind symbols are stubbed in `rust/wl-rust-stubs.c`); `std::process` and TCP are not tested
-yet; needs rustup stable with `rust-src`, and the patches fit rustc 1.97.
+`pkgtools/rust-wasm-sysroot.sh` makes `out/rust/bin/rustc`, a rustc that has this target installed with std, for projects that
+run cargo themselves (Firefox does). The Rust version is pinned in `pkgtools/rust-wasm-env.sh`, because the patches fit it.
+
+Known gaps: panic=abort only (unwind symbols are stubbed in `rust/wl-rust-stubs.c` and `pkgtools/rt/unwind.c`); `std::process` and TCP are not tested
+yet; needs rustup.
