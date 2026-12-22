@@ -9,4 +9,4 @@ cmd=$1; shift
 export RUSTC_BOOTSTRAP=1 __CARGO_TESTS_ONLY_SRC_ROOT="$R/src/library"
 export RUSTFLAGS="${RUSTFLAGS:-} -Clink-arg=-L$WL_DEPS/usr/lib -Clink-arg=$R/wl-rust-stubs.o"
 exec cargo "$cmd" -Zjson-target-spec -Zbuild-std=core,alloc,std,panic_abort \
-	--target "$WL_HOME/rust/wasm32-wasm-linux-musl.json" "$@"
+	--target "${WL_RUST_TARGET:-$WL_HOME/rust/wasm32-wasm-linux-musl.json}" "$@"

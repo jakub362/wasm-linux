@@ -10,5 +10,8 @@ source="https://download.kde.org/stable/kirigami-addons/kirigami-addons-1.16.2.t
 build() {
 	sed -i -e '/add_subdirectory(sounds)/d' -e '/add_subdirectory(onboarding)/d' src/CMakeLists.txt || return 1
 	sed -i 's/ QuickEffects)/)/' CMakeLists.txt || return 1
+	# Everything is linked into one program: KConfigWidgets has classes with these names too.
+	grep -rlwE 'KCommandBarModel|CommandBarFilterModel' src |
+		xargs sed -i -E 's/\b(KCommandBarModel|CommandBarFilterModel)\b/KirigamiAddons\1/g' || return 1
 	wl_kde -DBUILD_TESTING=OFF
 }

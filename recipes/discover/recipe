@@ -10,7 +10,7 @@
 # Plugins and QML modules are linked in and registered like Dolphin's (pkgtools/kde-app-plugins.sh) and
 # Plasma's (pkgtools/kde-app-qml.sh). Work in progress: built in CI only (WL_ALLOW_FAIL), see README.
 name=discover
-version=6.8.4.1
+version=6.8.4.2
 mode=native
 desc="Discover, KDE's software center (installs packages with pkg)"
 depends="fonts-dejavu,breeze-icons"

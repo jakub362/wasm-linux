@@ -448,14 +448,16 @@ imported = set(__import__("re").findall(r"Q_IMPORT_PLUGIN\((\w+)\)", open(cpp).r
 # ..." buttons, KCM pages), present since KNewStuff and KCMUtils are built
 # for the KDE apps (plasma 6.8.4.37). Not linked in, like before: nothing
 # the shell shows at startup needs them, and they were never tested in it.
-SKIP_QML = ("org/kde/newstuff", "org/kde/kcmutils")
+# Kirigami Addons is there for Discover; the shell never imports it, and it
+# has classes named like some in KConfigWidgets, Kirigami and kquickcontrols.
+SKIP_QML = ("org/kde/newstuff", "org/kde/kcmutils", "org/kde/kirigamiaddons")
 for imp in json.load(open(imports)):
     path, plugin = imp.get("path"), imp.get("plugin")
     if not path or not plugin or path in seen:
         continue
     seen.add(path)
     if any(("/qml/" + m) in path for m in SKIP_QML):
-        print(f"static-link: leaving out QML module {path} (configuration pages only)", file=sys.stderr)
+        print(f"static-link: leaving out QML module {path} (not needed by the shell)", file=sys.stderr)
         continue
     # Plugin archive names collide: org.kde.ksvg and org.kde.plasma.core
     # both build libcorebindingsplugin.a, and both install into usr/lib,
@@ -673,7 +675,13 @@ done
 # libkuriikwsfiltereng_private.a is renamed at the source in
 # recipes/kio/recipe; wasm-ld has no --allow-multiple-definition and
 # llvm-objcopy cannot redefine symbols in Wasm objects, CI #26/#29.)
-ls "$usr"/lib/lib*.a >> "$link"
+# Without Kirigami Addons (see SKIP_QML above): its libraries and the plugins its qmldir files name.
+{
+	echo KirigamiApp
+	ls "$usr"/lib/libKirigamiAddons*.a 2>/dev/null | sed 's|.*/lib||; s|\.a$||'
+	find "$usr/qml/org/kde/kirigamiaddons" -name qmldir -exec sed -n 's/^\(optional \)\{0,1\}plugin //p' {} + 2>/dev/null
+} | sort -u | sed 's|.*|/lib&.a|' > "$out/skip-libs.txt"
+ls "$usr"/lib/lib*.a | grep -vF -f "$out/skip-libs.txt" >> "$link"
 
 # Duplicate symbols: linking every plugin/library into one program hits
 # definitions that are harmless across shared libraries (category() in
