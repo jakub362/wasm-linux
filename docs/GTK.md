@@ -10,12 +10,15 @@ and their install functions.
 
 **Function pointer casts.** Wasm traps when a function is called through a pointer of another type. GLib does that by
 design: `(GFunc)g_free`, `class_init` functions with one parameter, signal handlers that leave out the parameters they
-don't need. Link programs with `WL_FPCAST=1` (pkgtools/wasm-cc): Binaryen's `fpcast-emu` pass gives every function in
-the table a wrapper of one common type and makes every indirect call use it.
+don't need. Link programs with `WL_FPCAST=1`: `pkgtools/wasm-fpcast.c` then gives every function in the table a wrapper
+of one common type (24 integers of 64 bits), in a second table. An indirect call first asks whether the function has
+the type it expects (`ref.test`) and calls it as usual; only a call that would trap goes through the wrapper.
 
-- The program grows by about 7% (pangotest), and indirect calls get slower (not measured yet).
-- 24 parameters at most (`WL_FPCAST_ARGS`).
-- Don't mix it with `dlopen()` plugins: a plugin is a module of its own and doesn't know the common type.
+- Needs a browser with Wasm GC's `ref.test`: Chrome 119, Firefox 120, Safari 18.2 or later.
+- 24 parameters at most, integers and floats only.
+- Don't mix it with `dlopen()` plugins: their functions have no wrappers, so only calls with the right type work.
+- Binaryen's `fpcast-emu` pass was used before. It converts the arguments of every call and needs many times the
+  program's size in memory, too much for a browser.
 
 **libffi.** GObject's generic signal marshaller needs calls with any mix of types. The stack has its own build of
 recipes/libffi, which makes them through that common type, so it only works in programs linked with `WL_FPCAST=1`.

@@ -148,13 +148,19 @@ done
 # Passes that run on the finished program with Binaryen's wasm-opt (from $WASM_OPT, PATH, or npm):
 # WL_FPCAST=1: the program calls functions through pointers cast to another type (GLib and GTK do it everywhere:
 # (GFunc)g_free, class_init with one argument, signal handlers that leave out parameters). Wasm traps on that, so
-# every function in the table gets a wrapper of one common type and every indirect call uses it (docs/GTK.md).
-# WL_FPCAST_ARGS (default 24, what our libffi calls with) is the largest number of parameters.
+# every function in the table gets a wrapper of one common type, used when types differ (wasm-fpcast.c, docs/GTK.md).
 # WL_FORK=1: the program calls fork() without exec. Asyncify makes its call stack unwindable (the host
 # unwinds it at __wl_fork, copies the memory for the child and rewinds both; pkgtools/rt/fork.c). Only functions
 # that can reach __wl_fork get the instrumentation.
 passes=
-if [ "${WL_FPCAST:-0}" = 1 ]; then passes="$passes --fpcast-emu --pass-arg=max-func-params@${WL_FPCAST_ARGS:-24}"; fi
+if [ "${WL_FPCAST:-0}" = 1 ] && [ -f "$out" ]; then
+	fpcast="${WL_HOST:-${TMPDIR:-/tmp}}/wasm-fpcast"
+	if [ ! -x "$fpcast" ] || [ "$here/wasm-fpcast.c" -nt "$fpcast" ]; then
+		"${HOST_CC:-cc}" -O2 -o "$fpcast.$$" "$here/wasm-fpcast.c" && mv "$fpcast.$$" "$fpcast" || { rm -f "$out"; exit 1; }
+	fi
+	"$fpcast" "$out" "$out.fp" || { rm -f "$out" "$out.fp"; exit 1; }
+	mv "$out.fp" "$out" && chmod 755 "$out"
+fi
 if [ "${WL_FORK:-0}" = 1 ]; then passes="$passes --asyncify --pass-arg=asyncify-imports@env.__wl_fork"; fi
 if [ -n "$passes" ] && [ -f "$out" ]; then
 	wo="${WASM_OPT:-$(command -v wasm-opt)}"
@@ -162,11 +168,9 @@ if [ -n "$passes" ] && [ -f "$out" ]; then
 		wo="$WL_HOST/binaryen/node_modules/binaryen/bin/wasm-opt"
 		[ -x "$wo" ] || npm install --silent --no-audit --no-fund --prefix "$WL_HOST/binaryen" binaryen >&2 || wo=""
 	fi
-	[ -n "$wo" ] || { echo "wasm-cc: WL_FORK=1 and WL_FPCAST=1 need wasm-opt (binaryen)" >&2; rm -f "$out"; exit 1; }
-	names=
-	[ "${WL_FPCAST:-0}" = 1 ] && names=-g   # keep function names: crash reports use them
+	[ -n "$wo" ] || { echo "wasm-cc: WL_FORK=1 needs wasm-opt (binaryen)" >&2; rm -f "$out"; exit 1; }
 	# shellcheck disable=SC2086
-	"$wo" --all-features --disable-compact-imports $names "$out" -o "$out.opt" $passes || { rm -f "$out" "$out.opt"; exit 1; }
+	"$wo" --all-features --disable-compact-imports "$out" -o "$out.opt" $passes || { rm -f "$out" "$out.opt"; exit 1; }
 	mv "$out.opt" "$out" && chmod 755 "$out"
 fi
 [ "${WL_ALLOW_UNDEFINED:-0}" = 1 ] || [ ! -f "$out" ] && exit 0
