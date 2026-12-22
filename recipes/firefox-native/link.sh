@@ -25,6 +25,7 @@ for l in -lffi $(pkg-config --static --libs libffi gtk+-3.0 gtk+-wayland-3.0 fre
 	if [ -n "$f" ]; then libs+=("$f"); else rest+=("$l"); fi
 done
 python3 -I "$WL_HOME/pkgtools/wasm-isolate.py" "$work/args" "$work/lib" "${libs[@]}"
-WL_FPCAST=1 $CXX -Wl,--error-limit=0 -o "$out" "$work/dlsyms.o" "@$work/args" $WL_FF_LDFLAGS \
+# WASM_LINUX_MERGE_DATA: browsers take 100000 data segments at most, Firefox has 170000 objects.
+WASM_LINUX_MERGE_DATA=1 WL_FPCAST=1 $CXX -Wl,--error-limit=0 -o "$out" "$work/dlsyms.o" "@$work/args" $WL_FF_LDFLAGS \
 	$(for l in "${libs[@]}"; do echo "$work/lib/${l##*/}"; done) "${rest[@]}"
 ls -l "$out"

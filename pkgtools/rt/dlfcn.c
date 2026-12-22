@@ -165,7 +165,7 @@ void *dlopen(const char *path, int flags)
 
 /*
  * A statically linked program can define this table to let dlsym(RTLD_DEFAULT) find functions of its libraries
- * (recipes/firefox): {name, address}, ending with {0, 0}.
+ * (recipes/firefox-native): {name, address}, ending with {0, 0}.
  */
 extern const struct wl_dlsym { const char *name; void *addr; } __wl_dlsym_table[] __attribute__((weak));
 

@@ -1,0 +1,249 @@
+From bc739ffa223b964a2939925ea6b85eb2fac89365 Mon Sep 17 00:00:00 2001
+From: Wasm Linux <wasm-linux@localhost>
+Date: Tue, 22 Dec 2026 16:26:22 +0100
+Subject: [PATCH] wasm: hand programs to the host in pieces and share the
+ compiled program
+
+An isolated process's program was read into one piece of kernel memory,
+which stayed there for the host to compile again for every thread. That
+limits a program to the largest contiguous block (128 MiB) and costs its
+size in memory for each process.
+
+exec passes the file on in chunks (wasm_user_image) and the host keeps the
+compiled module by mm, for new threads and fork children.
+---
+ arch/wasm/include/asm/mmu.h         |  3 --
+ arch/wasm/include/asm/mmu_context.h |  4 --
+ arch/wasm/include/asm/wasm.h        |  8 +++-
+ arch/wasm/kernel/process.c          |  9 -----
+ fs/binfmt_wasm.c                    | 61 ++++++++++++++++++++---------
+ mm/nommu.c                          | 15 -------
+ 6 files changed, 49 insertions(+), 51 deletions(-)
+
+diff --git a/arch/wasm/include/asm/mmu.h b/arch/wasm/include/asm/mmu.h
+index 4c0c6a651..ca62c0d0f 100644
+--- a/arch/wasm/include/asm/mmu.h
++++ b/arch/wasm/include/asm/mmu.h
+@@ -16,9 +16,6 @@ typedef struct {
+ 	unsigned long		end_brk;
+ 	/* Nonzero: user addresses are offsets into this mm's own memory. */
+ 	unsigned int		isolated;
+-	/* Isolated only: the program's module bytes, kept in kernel memory. */
+-	void			*image;
+-	unsigned long		image_size;
+ 	/*
+ 	 * Isolated only: how many shared file mappings (memfd, shm, DRM
+ 	 * buffers) this mm has. Each is a copy in the process's memory that
+diff --git a/arch/wasm/include/asm/mmu_context.h b/arch/wasm/include/asm/mmu_context.h
+index 5800166c3..c17080ed6 100644
+--- a/arch/wasm/include/asm/mmu_context.h
++++ b/arch/wasm/include/asm/mmu_context.h
+@@ -9,7 +9,6 @@
+ /* kernel.wasm_isolate: new programs get a memory of their own (asm/mmu.h). */
+ extern int wasm_isolate;
+ 
+-void wasm_mm_release_image(struct mm_struct *mm);
+ void wasm_shared_sync(void);
+ void wasm_shared_sync_hook(long nr, struct pt_regs *regs, int exit);
+ 
+@@ -22,8 +21,6 @@ static inline int init_new_context(struct task_struct *tsk,
+ 	 * activate_mm() below is where the host gives it a memory, or not.
+ 	 */
+ 	mm->context.isolated = READ_ONCE(wasm_isolate) ? 1 : 0;
+-	mm->context.image = NULL;
+-	mm->context.image_size = 0;
+ 	atomic_set(&mm->context.nshared, 0);
+ 	mutex_init(&mm->context.shlock);
+ 	return 0;
+@@ -34,7 +31,6 @@ static inline void destroy_context(struct mm_struct *mm)
+ {
+ 	if (mm->context.isolated)
+ 		wasm_user_release(mm);
+-	wasm_mm_release_image(mm);
+ }
+ 
+ /*
+diff --git a/arch/wasm/include/asm/wasm.h b/arch/wasm/include/asm/wasm.h
+index a6733ca89..c0d701411 100644
+--- a/arch/wasm/include/asm/wasm.h
++++ b/arch/wasm/include/asm/wasm.h
+@@ -42,7 +42,13 @@ extern void wasm_clone_callback(void);
+ 
+ /* exec made mm current: returns nonzero if mm got a memory of its own. */
+ extern int wasm_user_activate(struct mm_struct *mm, int isolated);
+-/* fork: give new a memory that is a byte copy of old's (the current task's); returns 0 or -ENOMEM. */
++/*
++ * exec: a piece of the program file, at offset at of total bytes. The next
++ * wasm_load_executable() compiles it, and the host keeps the result for the mm.
++ */
++extern int wasm_user_image(const void *kaddr, unsigned long n,
++	unsigned long at, unsigned long total);
++/* fork: give new a memory that is a byte copy of old's (the current task's) and its program; returns 0 or -ENOMEM. */
+ extern int wasm_user_dup(struct mm_struct *old, struct mm_struct *new);
+ /* mm is gone: the host can drop its memory. */
+ extern void wasm_user_release(struct mm_struct *mm);
+diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
+index 721d8b79b..a8fe8063c 100644
+--- a/arch/wasm/kernel/process.c
++++ b/arch/wasm/kernel/process.c
+@@ -347,12 +347,3 @@ static int __init wasm_isolate_sysctl_init(void)
+ 	return 0;
+ }
+ core_initcall(wasm_isolate_sysctl_init);
+-
+-void wasm_mm_release_image(struct mm_struct *mm)
+-{
+-	if (mm->context.image) {
+-		free_pages_exact(mm->context.image, mm->context.image_size);
+-		mm->context.image = NULL;
+-		mm->context.image_size = 0;
+-	}
+-}
+diff --git a/fs/binfmt_wasm.c b/fs/binfmt_wasm.c
+index f964e23f6..b539209a5 100644
+--- a/fs/binfmt_wasm.c
++++ b/fs/binfmt_wasm.c
+@@ -19,6 +19,7 @@
+ #include <linux/init.h>
+ #include <linux/uaccess.h>
+ #include <linux/vmalloc.h>
++#include <asm/wasm.h>
+ 
+ /*
+  * The C stack of a Wasm program lives in this area (the shadow stack in linear
+@@ -36,6 +37,9 @@
+  */
+ #define WASM_STACK_ALIGN 	PAGE_SIZE
+ 
++/* How much of a program is read at a time, for the host to compile. */
++#define WASM_IMAGE_CHUNK	(1024UL * 1024)
++
+ #define WASM_DYLINK_MEMINFO	(0x01)
+ 
+ /*
+@@ -194,6 +198,7 @@ static int load_wasm_file(struct linux_binprm *bprm, unsigned long extra_stack)
+ 	unsigned long data_start = 0; /* Will contain data and bss */
+ 	unsigned long stack_size;
+ 	unsigned long whole_start, whole_p, whole_size, whole_end;
++	void *image = NULL; /* the beginning of the file (isolated process) */
+ 	loff_t whole_size_ll;
+ 	char *parsed = bprm->buf;
+ 	int ret;
+@@ -265,25 +270,34 @@ static int load_wasm_file(struct linux_binprm *bprm, unsigned long extra_stack)
+ 
+ 	if (current->mm->context.isolated) {
+ 		/*
+-		 * A process with a memory of its own (asm/mmu.h): the program
+-		 * file stays in kernel memory, where the host compiles it from
+-		 * (also for each new thread); only data and stack go into the
+-		 * process's memory.
++		 * A process with a memory of its own (asm/mmu.h): the host gets
++		 * the program file in pieces and keeps the compiled program for
++		 * the address space, threads and fork children use the same.
++		 * It never has to be in one piece here (a browser has 200 MB),
++		 * only its beginning, which is parsed below.
+ 		 */
+-		void *image = alloc_pages_exact(whole_size,
+-						GFP_KERNEL | __GFP_NOWARN);
+ 		loff_t pos = 0;
+-		ssize_t n;
+ 
++		image = kmalloc(WASM_IMAGE_CHUNK, GFP_KERNEL);
+ 		if (!image)
+ 			return -ENOMEM;
+-		n = kernel_read(bprm->file, image, whole_size, &pos);
+-		if (n != whole_size) {
+-			free_pages_exact(image, whole_size);
+-			return n < 0 ? (int)n : -EIO;
+-		}
+-		current->mm->context.image = image;
+-		current->mm->context.image_size = whole_size;
++		do {
++			ssize_t n;
++			loff_t at = pos;
++			size_t want = min_t(loff_t, WASM_IMAGE_CHUNK,
++					    whole_size - at);
++
++			n = kernel_read(bprm->file, at ? image + PAGE_SIZE :
++					image, at ? min_t(size_t, want,
++					WASM_IMAGE_CHUNK - PAGE_SIZE) : want,
++					&pos);
++			if (n <= 0 || wasm_user_image(at ? image + PAGE_SIZE :
++						image, n, at, whole_size)) {
++				kfree(image);
++				return n < 0 ? (int)n : -ENOMEM;
++			}
++			cond_resched();
++		} while (pos < whole_size);
+ 		whole_start = (unsigned long)image;
+ 	} else {
+ 		whole_start = vm_mmap(bprm->file, 0, whole_size,
+@@ -294,7 +308,8 @@ static int load_wasm_file(struct linux_binprm *bprm, unsigned long extra_stack)
+ 			return ret;
+ 		}
+ 	}
+-	whole_end = whole_start + whole_size;
++	whole_end = whole_start + (image ? min_t(unsigned long, whole_size,
++						 PAGE_SIZE) : whole_size);
+ 
+ 	/* Move parsed to the whole file, since bprm->buf is cut off. */
+ 	whole_p = whole_start +
+@@ -422,17 +437,25 @@ static int load_wasm_file(struct linux_binprm *bprm, unsigned long extra_stack)
+ 	current->mm->start_stack = current->mm->start_brk + stack_size;
+ 
+ 	/* Only set these if the above succeeds. */
+-	current->mm->start_code = whole_start;
+-	current->mm->end_code = whole_end;
++	if (image) {
++		/* Not in this memory at all: only says that there is one. */
++		current->mm->start_code = PAGE_SIZE;
++		current->mm->end_code = PAGE_SIZE + whole_size;
++		kfree(image);
++	} else {
++		current->mm->start_code = whole_start;
++		current->mm->end_code = whole_end;
++	}
+ 	current->mm->start_data = data_start;
+ 	current->mm->end_data = data_start + data_size;
+ 
+ 	return 0;
+ 
+ out_unmap:
+-	if (!current->mm->context.isolated)
++	if (image)
++		kfree(image);
++	else
+ 		vm_munmap(whole_start, whole_size);
+-	/* (an isolated image is freed with the mm) */
+ 	if (data_start)
+ 		vm_munmap(data_start, data_size);
+ 	return ret;
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 864034339..4635eb479 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -2330,21 +2330,6 @@ static int wasm_dup_mmap_isolated(struct mm_struct *mm, struct mm_struct *oldmm)
+ 
+ 	mm->context.isolated = 1;
+ 	mm->total_vm = 0;
+-	if (oldmm->context.image) {
+-		void *image = alloc_pages_exact(oldmm->context.image_size,
+-						GFP_KERNEL | __GFP_NOWARN);
+-
+-		if (!image)
+-			return -ENOMEM;
+-		memcpy(image, oldmm->context.image, oldmm->context.image_size);
+-		mm->context.image = image;
+-		mm->context.image_size = oldmm->context.image_size;
+-		/* the program's code is in the image: move the pointers */
+-		mm->start_code = (unsigned long)image +
+-			(oldmm->start_code - (unsigned long)oldmm->context.image);
+-		mm->end_code = (unsigned long)image +
+-			(oldmm->end_code - (unsigned long)oldmm->context.image);
+-	}
+ 
+ 	down_write(&nommu_region_sem);
+ 	for_each_vma(old_vmi, vma) {
+-- 
+2.43.0
+

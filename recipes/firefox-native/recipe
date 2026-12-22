@@ -1,0 +1,42 @@
+# Firefox compiled to Wasm: Gecko, its Rust code and GTK in one static program (docs/FIREFOX-NATIVE.md, stage 4).
+# One process, no JIT (Portable Baseline Interpreter), software WebRender.
+# Needs clang 19, rustup, some 20 GB of disk and memory, and hours: not part of the normal CI build (bundle=no).
+# WL_FF_OBJ=<object directory> packages one that `mach build` and `mach package` already made.
+name=firefox-native
+version=153.9.0
+mode=native
+bundle=no
+desc="Firefox ESR, native Wasm (work in progress)"
+depends="gtk3"
+makedepends="gtk3"
+source="https://deb.debian.org/debian/pool/main/f/firefox-esr/firefox-esr_153.9.0esr.orig.tar.xz|6e7a8c0f8827b14f9eddd771b4b991f540fab18df5f703f257aa63b2af27d6e1"
+[ -n "${WL_FF_OBJ:-}" ] && source="local:$recipedir"
+
+build() {
+	. "$WL_HOME/pkgtools/rust-wasm-env.sh"
+	. "$WL_HOME/pkgtools/clang19-env.sh" || return 1
+	. "$WL_HOME/pkgtools/gtk-env.sh"
+	export PKG_CONFIG_LIBDIR="$WL_GTK/usr/lib/pkgconfig:$WL_GTK/usr/share/pkgconfig:$PKG_CONFIG_LIBDIR"
+	if [ -z "${WL_FF_OBJ:-}" ]; then
+		echo "firefox-native: the full build isn't scripted yet, set WL_FF_OBJ" >&2
+		return 1
+	fi
+	bash "$recipedir/link.sh" "$WL_FF_OBJ" "$PWD/firefox.full" &&
+	python3 -I "$recipedir/strip.py" firefox.full firefox "$WL_OUT/firefox.names"
+}
+
+package() {
+	local d="$pkgdir/usr/lib/firefox-native"
+	mkdir -p "$d" "$pkgdir/usr/bin" || return 1
+	cp -rL "$WL_FF_OBJ/dist/firefox/." "$d/" || return 1
+	# stand-ins for the libraries and helper programs (WL_LINK_LIST), and what they were for
+	rm -rf "$d"/*.so "$d"/{firefox,firefox-bin,glxtest,vaapitest,vulkantest,pingsender,gmp-clearkey,removed-files,precomplete,dependentlibs.list}
+	install -m755 firefox "$d/firefox" || return 1
+	install -m644 "$recipedir/wasm.js" "$d/defaults/pref/wasm.js"
+	cat > "$pkgdir/usr/bin/firefox-native" <<'EOT'
+#!/bin/sh
+export MOZ_FORCE_DISABLE_E10S=1 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland MOZ_DISABLE_CONTENT_SANDBOX=1
+exec /usr/lib/firefox-native/firefox "$@"
+EOT
+	chmod 755 "$pkgdir/usr/bin/firefox-native"
+}

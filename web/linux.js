@@ -12,6 +12,8 @@ const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, co
   const tasks = {};
   // Separate memory per process (docs/MMU.md): mm (struct mm_struct *) -> that process's WebAssembly.Memory.
   const mm_memories = new Map();
+  // And their compiled programs (WebAssembly.Module).
+  const mm_modules = new Map();
 
   /// Input buffer (from keyboard to tty).
   let input_buffer = new ArrayBuffer(0);
@@ -77,17 +79,20 @@ const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, co
     create_and_run_task: (message) => {
       // ret_from_fork will make sure the task switch finishes. A task of an isolated process (docs/MMU.md) runs in
       // that process's memory, which the worker that exec'd it registered (register_mm) before it could clone.
+      // The same goes for its compiled program (register_module).
       const user_memory = message.mm ? mm_memories.get(message.mm) : null;
-      if (message.mm && !user_memory) {
+      const user_module = message.mm ? mm_modules.get(message.mm) : null;
+      if (message.mm && (!user_memory || !user_module)) {
         // Messages from different workers can overtake each other: wait for the registration.
         message.tries = (message.tries || 0) + 1;
         if (message.tries < 5000) {
           setTimeout(() => message_callbacks.create_and_run_task(message), 1);
           return;
         }
-        log("[Main]: no memory registered for mm " + message.mm + " (task " + message.new_task + ")");
+        log("[Main]: no memory or program registered for mm " + message.mm + " (task " + message.new_task + ")");
       }
-      make_task(message.prev_task, message.new_task, message.name, message.user_executable, user_memory, message.mm);
+      make_task(message.prev_task, message.new_task, message.name, message.user_executable, user_memory, message.mm,
+        user_module);
     },
 
     // Separate memory per process (docs/MMU.md): the memories of isolated processes, by mm.
@@ -95,8 +100,13 @@ const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, co
       mm_memories.set(message.mm, message.memory);
     },
 
+    register_module: (message) => {
+      if (mm_memories.has(message.mm)) mm_modules.set(message.mm, message.module);
+    },
+
     release_mm: (message) => {
       mm_memories.delete(message.mm);
+      mm_modules.delete(message.mm);
     },
 
     // A task reads or writes another process's memory (/proc/PID/cmdline, ptrace); it waits on message.flag.
@@ -271,13 +281,14 @@ const linux = async (worker_url, variant, vmlinux, boot_cmdline, initrd, log, co
    * are brought up, they can run concurrently (and will effectively be managed by the Wasm host OS). While we are not
    * able to suspend them from JS, the host OS will do that.
    */
-  const make_task = (prev_task, new_task, name, user_executable, user_memory, mm) => {
+  const make_task = (prev_task, new_task, name, user_executable, user_memory, mm, user_module) => {
     const options = {
       runner_type: "task",
       prev_task: prev_task,
       new_task: new_task,
       user_executable: user_executable,
       user_memory: user_memory || null,
+      user_module: user_module || null,
       mm: mm || 0,
     };
     tasks[new_task] = make_vmlinux_runner(name + " (" + new_task + ")", options);

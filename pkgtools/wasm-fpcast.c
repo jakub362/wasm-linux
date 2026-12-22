@@ -13,6 +13,9 @@
  * Binaryen's fpcast-emu does the same with the wrappers in the first table, so every call pays for the conversion,
  * and it holds the whole program in memory in its own form, many times the file's size. This only copies the file:
  * a function body is walked to find the calls, and new types and functions are added at the end, so no index changes.
+ *
+ * It also splits __wasm_apply_data_relocs when it is too big: one store for each pointer in the data, 9 MB of code in
+ * Firefox, where V8 takes 7.6 MB for a function at most.
  */
 #include <stdarg.h>
 #include <stdint.h>
@@ -239,6 +242,39 @@ static void body(struct rd *r, struct buf *b)
 	put(b, from, r->end - from);
 }
 
+/*
+ * A function too big for a browser. Only one made of nothing but stores of computed addresses (what the linker
+ * generates) can be split: between two stores the stack is empty.
+ */
+#define TOO_BIG (4 << 20)
+#define PART (1 << 20)
+
+static struct { u32 func; const u8 *p; size_t n; } *parts;
+static u32 nparts, firstpart;
+
+static void split(u32 func, struct rd r)
+{
+	const u8 *from;
+
+	if (getu(&r))
+		die("function %u is too big, and has local variables", func);
+	from = r.p;
+	while (r.p < r.end) {
+		int op = get1(&r), last = r.p == r.end;
+
+		if (op != 0x23 && op != 0x41 && op != 0x6a && op != 0x36 && !(op == 0x0b && last))
+			die("function %u is too big, and has instruction %02x", func, op);
+		immediates(&r, op);
+		if (last || (op == 0x36 && r.p - from >= PART)) {
+			parts = realloc(parts, (nparts + 1) * sizeof *parts);
+			parts[nparts].func = func;
+			parts[nparts].p = from;
+			parts[nparts++].n = r.p - from - last;
+			from = r.p;
+		}
+	}
+}
+
 static void to64(struct buf *b, int t)
 {
 	if (t == F32)
@@ -459,9 +495,24 @@ int main(int argc, char **argv)
 			wrap[elems[k]] = nwrap;
 		}
 	u32 firstwrap = nimports + nfuncs, common = ntypes, table2 = ntables;
-	firsthelper = firstwrap + nwrap;
-
 	struct buf code = {0}, one = {0}, s;
+	for (i = 0; i < nsec; i++) {
+		if (ids[i] != 10)
+			continue;
+		r = sec[i];
+		for (n = getu(&r), k = 0; k < n; k++) {
+			struct rd f;
+			size_t len = getu(&r);
+			f.p = r.p;
+			skip(&r, len);
+			f.end = r.p;
+			if (len > TOO_BIG)
+				split(k, f);
+		}
+	}
+	firstpart = firstwrap + nwrap;
+	firsthelper = firstpart + nparts;
+
 	for (i = 0; i < nsec; i++) {
 		if (ids[i] != 10)
 			continue;
@@ -478,13 +529,29 @@ int main(int argc, char **argv)
 			skip(&r, len);
 			f.end = r.p;
 			one.n = 0;
-			body(&f, &one);
+			if (len > TOO_BIG) {
+				put1(&one, 0);
+				for (u32 j = 0; j < nparts; j++)
+					if (parts[j].func == k) {
+						put1(&one, 0x10);
+						putu(&one, firstpart + j);
+					}
+				put1(&one, 0x0b);
+			} else {
+				body(&f, &one);
+			}
 			putu(&code, one.n);
 			put(&code, one.p, one.n);
 		}
 	}
 	for (k = 0; k < nwrap; k++)
 		wrapper(&code, wrapped[k]);
+	for (k = 0; k < nparts; k++) {
+		putu(&code, parts[k].n + 2);
+		put1(&code, 0);
+		put(&code, parts[k].p, parts[k].n);
+		put1(&code, 0x0b);
+	}
 	for (k = 0; k < nhelpers; k++)
 		helperbody(&code, helpers[k], common, table2);
 
@@ -521,9 +588,11 @@ int main(int argc, char **argv)
 			put(&s, r.p, r.end - r.p);
 			for (k = 0; k < nwrap; k++)
 				putu(&s, common);
+			for (k = 0; k < nparts; k++)
+				putu(&s, functype[nimports + parts[k].func]);
 			for (k = 0; k < nhelpers; k++)
 				putu(&s, common + 1 + k);
-			counted(out, 3, n + nwrap + nhelpers, &s);
+			counted(out, 3, n + nwrap + nparts + nhelpers, &s);
 			break;
 		case 4:
 			n = getu(&r);
@@ -543,7 +612,7 @@ int main(int argc, char **argv)
 			counted(out, 9, n + 1, &s);
 			break;
 		case 10:
-			counted(out, 10, nfuncs + nwrap + nhelpers, &code);
+			counted(out, 10, nfuncs + nwrap + nparts + nhelpers, &code);
 			break;
 		default:
 			put(&s, r.p, r.end - r.p);
@@ -553,6 +622,7 @@ int main(int argc, char **argv)
 	}
 	if (fclose(out))
 		die("can't write %s", argv[2]);
-	fprintf(stderr, "wasm-fpcast: %u calls of %u types, %u functions wrapped\n", ncalls, nhelpers, nwrap);
+	fprintf(stderr, "wasm-fpcast: %u calls of %u types, %u functions wrapped", ncalls, nhelpers, nwrap);
+	fprintf(stderr, nparts ? ", big function in %u parts\n" : "\n", nparts);
 	return 0;
 }

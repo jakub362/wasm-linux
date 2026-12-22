@@ -7,15 +7,15 @@ Subject: [PATCH] fake-llvm: WASM_LINUX_LINK_GC=1 links only what the program
 Instead of -no-gc-sections and --export-all, which keep and export every
 function. The caller exports what the runtime needs. A Qt program's
 package shrinks by about a third.
+
+WASM_LINUX_MERGE_DATA=1: one data segment per kind instead of one per object.
 ---
- tools/fake-llvm/llvm-wrapper.py | 11 +++++++++--
- 1 file changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/tools/fake-llvm/llvm-wrapper.py b/tools/fake-llvm/llvm-wrapper.py
-index 0947edd..7e5b6cd 100755
+index 0947edd26ba1794d59fef3461a65f5e2a3971512..02b3d7bed12e0e10184e74c6169e5fc69e4a1092 100755
 --- a/tools/fake-llvm/llvm-wrapper.py
 +++ b/tools/fake-llvm/llvm-wrapper.py
-@@ -52,11 +52,18 @@ def rewrite_triple(original_args):
+@@ -52,11 +52,21 @@ def rewrite_triple(original_args):
  
  
  def get_linker_flags(max_memory, shared):
@@ -28,14 +28,17 @@ index 0947edd..7e5b6cd 100755
 +        "--gc-sections",
 +    ] if gc else [
          "-no-gc-sections",  # No idea why this was written with only one -dash.
-+        "--export-all",
+-        "--no-merge-data-segments",
+-        "--no-entry",
+         "--export-all",
 +    ]) + [
-         "--no-merge-data-segments",
-         "--no-entry",
--        "--export-all",
++        # Browsers take 100000 data segments at most (Firefox has more objects).
++        "--merge-data-segments"
++        if os.environ.get("WASM_LINUX_MERGE_DATA") == "1"
++        else "--no-merge-data-segments",
++        "--no-entry",
          "--import-memory",
          "--shared-memory",
          f"--max-memory={max_memory}",
 -- 
 2.43.0
-

@@ -45,6 +45,9 @@
 
   /// The user executable (if any) to run when we're not in vmlinux.
   let user_executable = null;
+  /// The same once it is compiled, and an exec'd program's bytes while they arrive (wasm_user_image).
+  let user_module = null;
+  let user_image = null;
   let user_executable_params = null;
 
   /// The user executabe instance, or null. Try using the instance variable in the promise over this one if possible.
@@ -442,6 +445,7 @@
 
     /// exec made mm the current task's address space: give it a memory of its own if asked and possible.
     wasm_user_activate: (mm, isolated) => {
+      user_image = null;
       if (isolated) {
         try {
           // Addresses up to 2 GiB (WASM_USER_LIMIT in mm/nommu.c); the kernel grows it with wasm_user_reserve().
@@ -460,6 +464,19 @@
       return 0;
     },
 
+    /// exec of an isolated process: the next piece of the program file. It is compiled by wasm_load_executable().
+    wasm_user_image: (kaddr, n, at, total) => {
+      try {
+        if (!Number(at)) user_image = new Uint8Array(Number(total));
+        user_image.set(kernel_u8().subarray(Number(kaddr), Number(kaddr) + Number(n)), Number(at));
+        return 0;
+      } catch (error) {
+        log("exec: no memory for the program (" + error.message + ")");
+        user_image = null;
+        return -12; // ENOMEM
+      }
+    },
+
     /// fork(): the new mm gets a memory that is a byte copy of the current task's (docs/MMU.md, phase 4).
     wasm_user_dup: (old_mm, new_mm) => {
       try {
@@ -468,6 +485,7 @@
         const own = new WebAssembly.Memory({ initial: pages, maximum: 32768, shared: true });
         new Uint8Array(own.buffer).set(new Uint8Array(src.buffer));
         port.postMessage({ method: "register_mm", mm: Number(new_mm), memory: own });
+        port.postMessage({ method: "register_module", mm: Number(new_mm), module: user_module });
         return 0;
       } catch (error) {
         log("fork: no memory for the child (" + error.message + ")");
@@ -572,7 +590,16 @@
 
     /// Replace the currently executing image (kthread spawning init, or user process) with a new user process image.
     wasm_load_executable: (bin_start, bin_end, data_start, table_start) => {
-      user_executable = WebAssembly.compile(new Uint8Array(memory.buffer).slice(bin_start, bin_end));
+      user_module = null;
+      const mm = user_mm, image = user_image;
+      user_image = null;
+      // An isolated process's program is compiled once: main keeps it by mm, for new threads and fork children.
+      user_executable = WebAssembly.compile(image || new Uint8Array(memory.buffer).slice(bin_start, bin_end))
+        .then((module) => {
+          user_module = module;
+          if (image) port.postMessage({ method: "register_module", mm: mm, module: module });
+          return module;
+        });
       user_executable_params = {
         data_start: data_start,
         table_start: table_start,
@@ -746,11 +773,20 @@
 
       if (message.user_executable) {
         // We are in a new runner that should duplicate the user executable. Happens when someone calls clone().
-        host_callbacks.wasm_load_executable(
-          message.user_executable.bin_start,
-          message.user_executable.bin_end,
-          message.user_executable.data_start,
-          message.user_executable.table_start);
+        if (message.user_module) {
+          user_module = message.user_module;
+          user_executable = Promise.resolve(user_module);
+          user_executable_params = {
+            data_start: message.user_executable.data_start,
+            table_start: message.user_executable.table_start,
+          };
+        } else {
+          host_callbacks.wasm_load_executable(
+            message.user_executable.bin_start,
+            message.user_executable.bin_end,
+            message.user_executable.data_start,
+            message.user_executable.table_start);
+        }
       }
 
       let import_object = {
