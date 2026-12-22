@@ -88,14 +88,33 @@ def symbols(b, rename=None):
         if b[p:p + l] != b"linking":
             continue
         p += l
-        _, p = getu(b, p)
-        head = p
+        version, p = getu(b, p)
+        if version != 2:
+            sys.exit("unknown version of the linking section")
+        info = bytearray()  # the subsections, changed
         while p < end:
             sub = p
             kind = b[p]
             n, p = getu(b, p + 1)
             body, p = p, p + n
+            if kind == 7 and rename:
+                # COMDAT groups (C++ templates, inline functions): the linker keeps the first with a name
+                count, q = getu(b, body)
+                new = bytearray(putu(count))
+                for _ in range(count):
+                    l, q = getu(b, q)
+                    new += putu(len(PREFIX) + l) + PREFIX + b[q:q + l]
+                    q += l
+                    at = q
+                    _, q = getu(b, q)
+                    n, q = getu(b, q)
+                    for _ in range(2 * n):
+                        _, q = getu(b, q)
+                    new += b[at:q]
+                info += bytes([kind]) + putu(len(new)) + new
+                continue
             if kind != 8:
+                info += b[sub:p]
                 continue
             count, q = getu(b, body)
             new = bytearray(putu(count))
@@ -131,10 +150,10 @@ def symbols(b, rename=None):
                     new += pre + putu(len(name)) + name + b[rest:q]
                 else:
                     new += b[at:q]
-            if rename:
-                table = bytes([8]) + putu(len(new)) + new
-                payload = putu(7) + b"linking" + b[head - 1:sub] + table + b[p:end]
-                return b[:start] + b"\0" + putu(len(payload)) + payload + b[end:]
+            info += bytes([kind]) + putu(len(new)) + new
+        if rename:
+            payload = putu(7) + b"linking" + putu(2) + info
+            return b[:start] + b"\0" + putu(len(payload)) + payload + b[end:]
     return b if rename else out
 
 

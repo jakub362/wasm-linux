@@ -329,6 +329,163 @@ index fd83f2348f..198e396c01 100644
          UNIFIED_SOURCES += [
              'libevent/epoll_sub.c',
          ]
+diff --git a/ipc/glue/SharedMemoryPlatform_posix.cpp b/ipc/glue/SharedMemoryPlatform_posix.cpp
+index 3f13592cbc..4ce6b5c094 100644
+--- a/ipc/glue/SharedMemoryPlatform_posix.cpp
++++ b/ipc/glue/SharedMemoryPlatform_posix.cpp
+@@ -7,8 +7,10 @@
+ 
+ #include "SharedMemoryPlatform.h"
+ 
++#include <algorithm>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <map>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+@@ -33,6 +35,7 @@
+ #include "mozilla/Atomics.h"
+ #include "mozilla/Maybe.h"
+ #include "mozilla/ProfilerThreadSleep.h"
++#include "mozilla/StaticMutex.h"
+ #include "mozilla/UniquePtrExtensions.h"
+ #include "prenv.h"
+ #include "nsXULAppAPI.h"  // for XRE_IsParentProcess
+@@ -357,6 +360,9 @@ bool Platform::Freeze(FreezableHandle& aHandle) {
+ #  ifdef MOZ_VALGRIND
+   // Valgrind allows memfd_create but doesn't understand F_ADD_SEALS.
+   static const bool haveSeals = RUNNING_ON_VALGRIND == 0;
++#  elif defined(__wasm__)
++  // Without an MMU a memfd is a ramfs file, which has none.
++  static const bool haveSeals = false;
+ #  else
+   static const bool haveSeals = true;
+ #  endif
+@@ -412,6 +418,114 @@ bool Platform::Freeze(FreezableHandle& aHandle) {
+   return true;
+ }
+ 
++#ifdef __wasm__
++
++// Wasm Linux: Firefox is one process there, and the kernel can't map a file
++// twice at different addresses without an MMU: each mapping is a copy, brought
++// up to date in system calls. So all mappings of a file share one buffer here.
++// The file (a memfd) only has the contents while there is no mapping.
++
++namespace {
++
++struct Region {
++  size_t mSize;
++  size_t mMappings;
++  bool mWritten;
++  int mFd;  // to write the contents back
++  std::pair<dev_t, ino_t> mFile;
++};
++
++StaticMutex sRegionsMutex MOZ_UNANNOTATED;
++std::map<uintptr_t, Region>& Regions() {
++  static std::map<uintptr_t, Region> sRegions;
++  return sRegions;
++}
++
++}  // namespace
++
++Maybe<void*> Platform::Map(const HandleBase& aHandle, uint64_t aOffset,
++                           size_t aSize, void* aFixedAddress, bool aReadOnly) {
++  struct stat st;
++  if (aFixedAddress || fstat(aHandle.mHandle.get(), &st) != 0 ||
++      aOffset + aSize < aSize) {
++    return Nothing();
++  }
++  StaticMutexAutoLock lock(sRegionsMutex);
++  const auto file = std::make_pair(st.st_dev, st.st_ino);
++  for (auto& [base, region] : Regions()) {
++    if (region.mFile == file) {
++      if (aOffset + aSize > region.mSize) {
++        return Nothing();
++      }
++      region.mMappings++;
++      region.mWritten |= !aReadOnly;
++      return Some(reinterpret_cast<void*>(base + uintptr_t(aOffset)));
++    }
++  }
++
++  const size_t pageSize = PageSize();
++  const size_t size =
++      (std::max(size_t(st.st_size), size_t(aOffset) + aSize) + pageSize - 1) &
++      ~(pageSize - 1);
++  void* mem = mmap(nullptr, size, PROT_READ | PROT_WRITE,
++                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++  if (mem == MAP_FAILED) {
++    return Nothing();
++  }
++  for (size_t done = 0; done < size_t(st.st_size);) {
++    ssize_t n = HANDLE_EINTR(pread(aHandle.mHandle.get(), (char*)mem + done,
++                                   size_t(st.st_size) - done, off_t(done)));
++    if (n <= 0) {
++      munmap(mem, size);
++      return Nothing();
++    }
++    done += size_t(n);
++  }
++  // The handle may be one for reading only, and the one that writes later may
++  // be closed by the time of the last Unmap().
++  std::string path = StringPrintf("/proc/self/fd/%d", aHandle.mHandle.get());
++  int fd = HANDLE_EINTR(open(path.c_str(), O_RDWR | O_CLOEXEC));
++  if (fd < 0) {
++    munmap(mem, size);
++    return Nothing();
++  }
++  Regions()[uintptr_t(mem)] = Region{size, 1, !aReadOnly, fd, file};
++  return Some(reinterpret_cast<void*>(uintptr_t(mem) + uintptr_t(aOffset)));
++}
++
++void Platform::Unmap(void* aMemory, size_t aSize) {
++  StaticMutexAutoLock lock(sRegionsMutex);
++  auto it = Regions().upper_bound(uintptr_t(aMemory));
++  MOZ_RELEASE_ASSERT(it != Regions().begin());
++  --it;
++  auto& region = it->second;
++  MOZ_RELEASE_ASSERT(uintptr_t(aMemory) - it->first < region.mSize);
++  if (--region.mMappings) {
++    return;
++  }
++  struct stat st;
++  if (region.mWritten && fstat(region.mFd, &st) == 0) {
++    for (size_t done = 0; done < size_t(st.st_size);) {
++      ssize_t n =
++          HANDLE_EINTR(pwrite(region.mFd, (const char*)it->first + done,
++                              size_t(st.st_size) - done, off_t(done)));
++      MOZ_RELEASE_ASSERT(n > 0, "Can't write shared memory back");
++      done += size_t(n);
++    }
++  }
++  close(region.mFd);
++  munmap(reinterpret_cast<void*>(it->first), region.mSize);
++  Regions().erase(it);
++}
++
++bool Platform::Protect(char* aAddr, size_t aSize, Access aAccess) {
++  return true;
++}
++
++void* Platform::FindFreeAddressSpace(size_t aSize) { return nullptr; }
++
++#else
++
+ Maybe<void*> Platform::Map(const HandleBase& aHandle, uint64_t aOffset,
+                            size_t aSize, void* aFixedAddress, bool aReadOnly) {
+   // Don't use MAP_FIXED when a fixed_address was specified, since that can
+@@ -459,6 +573,8 @@ void* Platform::FindFreeAddressSpace(size_t aSize) {
+   return memory;
+ }
+ 
++#endif  // __wasm__
++
+ size_t Platform::PageSize() { return sysconf(_SC_PAGESIZE); }
+ 
+ size_t Platform::AllocationGranularity() { return PageSize(); }
 diff --git a/js/src/gc/Memory.cpp b/js/src/gc/Memory.cpp
 index 76dad23260..71f3bb6f78 100644
 --- a/js/src/gc/Memory.cpp
@@ -612,6 +769,20 @@ index b2167eca49..c7a25787dd 100644
 +#endif
 +
  #endif /* mozilla_IntegerPrintfMacros_h_ */
+diff --git a/mozglue/moz.build b/mozglue/moz.build
+index 6fce893ce5..f70b32df30 100644
+--- a/mozglue/moz.build
++++ b/mozglue/moz.build
+@@ -11,7 +11,8 @@ if CONFIG["MOZ_LINKER"]:
+ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "android":
+     DIRS += ["android"]
+ 
+-if CONFIG["OS_ARCH"] == "Linux" and not CONFIG["FUZZING_SNAPSHOT"]:
++# (Wasm Linux has no dlsym(RTLD_NEXT) to find the real functions)
++if CONFIG["TARGET_CPU"] != "wasm32" and (CONFIG["OS_ARCH"] == "Linux" and not CONFIG["FUZZING_SNAPSHOT"]):
+     DIRS += ["interposers"]
+ 
+ DIRS += [
 diff --git a/nsprpub/pr/include/md/_linux.cfg b/nsprpub/pr/include/md/_linux.cfg
 index f92f1b44b3..6bb478410f 100644
 --- a/nsprpub/pr/include/md/_linux.cfg
@@ -835,6 +1006,65 @@ index 593f8b9b9c..ac011aec99 100644
      return (
          target.kernel == "Linux" and target.os != "Android" and target.cpu != "riscv64"
      )
+diff --git a/widget/gtk/WaylandBuffer.cpp b/widget/gtk/WaylandBuffer.cpp
+index f2ef41c3e9..b36f505ffc 100644
+--- a/widget/gtk/WaylandBuffer.cpp
++++ b/widget/gtk/WaylandBuffer.cpp
+@@ -69,10 +69,25 @@ RefPtr<WaylandShmPool> WaylandShmPool::Create(nsWaylandDisplay* aWaylandDisplay,
+     return nullptr;
+   }
+ 
++#ifdef __wasm__
++  shmPool->mSharedSize = aSize;
++#endif
+   return shmPool;
+ }
+ 
+ void* WaylandShmPool::GetImageData() {
++#ifdef __wasm__
++  if (!mSharedData) {
++    void* data = mmap(nullptr, mSharedSize, PROT_READ | PROT_WRITE, MAP_SHARED,
++                      mShmHandle.Clone().TakePlatformHandle().get(), 0);
++    if (data == MAP_FAILED) {
++      NS_WARNING("WaylandShmPool: Failed to map Shm!");
++      return nullptr;
++    }
++    mSharedData = data;
++  }
++  return mSharedData;
++#endif
+   if (!mShm) {
+     mShm = mShmHandle.Map();
+     if (!mShm) {
+@@ -85,6 +100,11 @@ void* WaylandShmPool::GetImageData() {
+ 
+ WaylandShmPool::~WaylandShmPool() {
+   MozClearPointer(mShmPool, wl_shm_pool_destroy);
++#ifdef __wasm__
++  if (mSharedData) {
++    munmap(mSharedData, mSharedSize);
++  }
++#endif
+ }
+ 
+ WaylandBuffer::WaylandBuffer(const LayoutDeviceIntSize& aSize) : mSize(aSize) {}
+diff --git a/widget/gtk/WaylandBuffer.h b/widget/gtk/WaylandBuffer.h
+index 1d2c3b9888..302ee686ea 100644
+--- a/widget/gtk/WaylandBuffer.h
++++ b/widget/gtk/WaylandBuffer.h
+@@ -41,6 +41,12 @@ class WaylandShmPool {
+   wl_shm_pool* mShmPool = nullptr;
+   ipc::MutableSharedMemoryHandle mShmHandle;
+   ipc::SharedMemoryMapping mShm;
++#ifdef __wasm__
++  // The compositor is another process: this has to be a mapping that the
++  // kernel knows (see Platform::Map in SharedMemoryPlatform_posix.cpp).
++  void* mSharedData = nullptr;
++  size_t mSharedSize = 0;
++#endif
+ };
+ 
+ class BufferTransaction;
 diff --git a/xpcom/glue/standalone/nsXPCOMGlue.cpp b/xpcom/glue/standalone/nsXPCOMGlue.cpp
 index 8a791d65ee..cbf6de9138 100644
 --- a/xpcom/glue/standalone/nsXPCOMGlue.cpp
