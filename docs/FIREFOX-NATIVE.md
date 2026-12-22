@@ -73,6 +73,7 @@ button, a text field, a new tab. On a two-core machine the page is there some 50
 browser compiling the program. A loop of a million steps takes 170 to 180 ms.
 
 Not done: sound (cubeb's OSS backend needs OSS 4), WebGL, WebRTC, WebAssembly in pages, js-ctypes callbacks, helper processes
-(`fork()` fails), and pages from a network have not been tried. Without a network the log is full of failed requests to Mozilla's servers.
+(`fork()` fails). HTTP works over the guest's own TCP/IP (a page from 127.0.0.1); the guest has no way out to the
+internet yet, which takes a network device and a relay (browsers can't open TCP connections). Without a network the log is full of failed requests to Mozilla's servers.
 
 `patches/firefox/dev/` has the scripts of the development build, with that machine's paths.
