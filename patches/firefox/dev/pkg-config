@@ -1,0 +1,4 @@
+#!/bin/sh
+D=/home/claude/wasm-linux/out/deps
+export PKG_CONFIG_SYSROOT_DIR=$D PKG_CONFIG_LIBDIR=$D/gtk/usr/lib/pkgconfig:$D/gtk/usr/share/pkgconfig:$D/usr/lib/pkgconfig:$D/usr/share/pkgconfig
+exec /usr/bin/pkg-config "$@"

@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>starting</title>
+<style>
+body { font: 18px sans-serif; background: linear-gradient(#fff, #cde); margin: 40px }
+.box { display: flex; gap: 12px } .box div { flex: 1; padding: 16px; border-radius: 12px; background: #fff; box-shadow: 0 2px 8px #0004 }
+</style>
+<h1>Firefox on Wasm Linux</h1>
+<div class="box"><div id="js">JavaScript: no</div><div id="canvas">canvas: no</div><div><svg width="60" height="40"><circle cx="30" cy="20" r="18" fill="orange"/></svg></div></div>
+<p><button id="b">click me</button> <input id="i" placeholder="type here"></p>
+<pre id="log"></pre>
+<script>
+const say = (t) => { document.title = t; document.getElementById("log").textContent += t + "\n"; dump("page: " + t + "\n"); };
+document.getElementById("js").textContent = "JavaScript: " + [3, 1, 2].sort().map((x) => x * 2).join();
+const c = document.createElement("canvas"); c.width = c.height = 4;
+const g = c.getContext("2d"); g.fillStyle = "#123456"; g.fillRect(0, 0, 4, 4);
+document.getElementById("canvas").textContent = "canvas: " + g.getImageData(1, 1, 1, 1).data.join();
+let clicks = 0;
+document.getElementById("b").onclick = () => say("clicked " + ++clicks);
+document.getElementById("i").oninput = (e) => say("text " + e.target.value);
+const t = performance.now(); let n = 0; for (let i = 0; i < 1e6; i++) n = (n + i * 7) % 1000003;
+say("loop " + n + " in " + Math.round(performance.now() - t) + " ms");
+Promise.resolve().then(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc"))).then(
+  (d) => say("sha256 " + [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join("").slice(0, 16)), (e) => say("sha256 " + e));
+const w = new Worker(URL.createObjectURL(new Blob(["postMessage(6 * 7)"])));
+w.onmessage = (e) => say("worker " + e.data);
+</script>

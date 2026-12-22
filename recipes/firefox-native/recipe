@@ -9,8 +9,8 @@ bundle=no
 desc="Firefox ESR, native Wasm (work in progress)"
 depends="gtk3"
 makedepends="gtk3"
-source="https://deb.debian.org/debian/pool/main/f/firefox-esr/firefox-esr_153.9.0esr.orig.tar.xz|6e7a8c0f8827b14f9eddd771b4b991f540fab18df5f703f257aa63b2af27d6e1"
-[ -n "${WL_FF_OBJ:-}" ] && source="local:$recipedir"
+# (the source: firefox-esr_153.9.0esr.orig.tar.xz, see recipes/spidermonkey)
+source="local:$recipedir"
 
 build() {
 	. "$WL_HOME/pkgtools/rust-wasm-env.sh"
@@ -33,6 +33,7 @@ package() {
 	rm -rf "$d"/*.so "$d"/{firefox,firefox-bin,glxtest,vaapitest,vulkantest,pingsender,gmp-clearkey,removed-files,precomplete,dependentlibs.list}
 	install -m755 firefox "$d/firefox" || return 1
 	install -m644 "$recipedir/wasm.js" "$d/defaults/pref/wasm.js"
+	install -Dm644 "$recipedir/test.html" "$pkgdir/usr/share/firefox-native/test.html"
 	cat > "$pkgdir/usr/bin/firefox-native" <<'EOT'
 #!/bin/sh
 export MOZ_FORCE_DISABLE_E10S=1 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland MOZ_DISABLE_CONTENT_SANDBOX=1

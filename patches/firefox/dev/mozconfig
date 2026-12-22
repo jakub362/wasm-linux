@@ -1,4 +1,3 @@
-# Browser build options (work in progress, paths of the development machine; docs/FIREFOX-NATIVE.md)
 export CC=/home/claude/wasm-linux/pkgtools/wasm-cc
 export CXX=/home/claude/wasm-linux/pkgtools/wasm-c++
 export HOST_CC=/usr/lib/llvm-19/bin/clang

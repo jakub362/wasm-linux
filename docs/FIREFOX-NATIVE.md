@@ -1,4 +1,4 @@
-# Firefox built natively for Wasm Linux (stages 1 to 3 done, stage 4 next)
+# Firefox built natively for Wasm Linux (stages 1 to 4 done, stage 5 next)
 
 Goal: a Firefox that is Wasm code (no emulator), so it runs at Wasm speed. The Debian x86-64 package run by Blink
 (docs/X86-APPS.md) stays as the fallback. Each stage is its own recipe/CI step and gets committed when it works.
@@ -12,9 +12,10 @@ Goal: a Firefox that is Wasm code (no emulator), so it runs at Wasm speed. The D
    and takes clicks and typing.
 3. **SpiderMonkey** (done: `recipes/spidermonkey`, `patches/firefox/`). The js shell of Firefox 153 ESR runs in the guest
    with ICU, garbage collection and helper threads. See "SpiderMonkey" below.
-4. **Gecko** with `mozconfig` for the target, `--disable-crashreporter --disable-sandbox --disable-webrtc
-   --disable-updater --without-wasm-sandboxed-libraries`, link as one static Wasm (like Plasma's static-link.sh).
-5. Package `firefox-native` (large; same hosting question as the x86 package).
+4. **Gecko** (done: `recipes/firefox-native`, `patches/firefox/`). Firefox 153 ESR runs in the guest as one program: a
+   window, pages, JavaScript, tabs, clicks and typing. See "The browser" below.
+5. Package `firefox-native` (87 MB; same hosting question as the x86 package) from a build that CI can repeat. Until then
+   the recipe packages an object directory from a development machine (`WL_FF_OBJ`).
 
 Known blockers to check first: Rust target support in the crates Firefox pulls (webrender, neqo, style, wgpu),
 build time (hours: a free GitHub runner has a 6 h limit and 14 GB disk, so Gecko may need splitting into cached
@@ -48,3 +49,30 @@ build with Mozilla's hardening flags:
 The first seconds are the slowest: in a longer run the loop took 1004 ms at first and 460 ms from the tenth round on,
 probably because the browser compiles the interpreter with its optimizing compiler only after a while. Ideas: ICs compiled ahead of time
 (`--enable-aot-ics`), and JavaScript compiled to Wasm at run time through the JIT interface Blink uses here.
+
+## The browser
+
+One static program, 220 MB of Wasm (87 MB packaged with its resources), with GTK 3 and everything below it. One process
+(`MOZ_FORCE_DISABLE_E10S=1`), software WebRender, the interpreter described above.
+
+- **Shared libraries.** `mach build` runs with `WL_LINK_LIST=1`: each library or program it links becomes a list of its
+  objects. `recipes/firefox-native/link.sh` links the program from those lists. What Firefox loads at run time is in it as well:
+  NSS's softoken (`NSS_STATIC_SOFTOKEN`), ffvpx (a table of its functions), GTK functions (`dlsyms.c`).
+- **Two copies of a library.** Firefox has its own cairo, pixman, harfbuzz, expat..., GTK needs the system's.
+  `pkgtools/wasm-isolate.py` renames the 2500 symbols that both have, in the system's.
+- **Function pointers.** XPCOM calls methods by number with 24 integers (`xptcall_wasm.h`), GLib casts callbacks:
+  `pkgtools/wasm-fpcast.c`, written for this (docs/GTK.md).
+- **Limits of V8**: 100000 data segments (merged at the link), 7.6 MB for a function (the one that relocates the data is
+  split), and the kernel's 128 MB for a contiguous block (kernel patch 0015: programs go to the browser in pieces, and are
+  compiled once per process instead of once per thread).
+- **Shared memory.** The kernel can't map a file twice without an MMU, so all mappings of one object are the same buffer in
+  the process. Window buffers are real shared memory, for the compositor.
+
+Tested by hand in headless Chrome with `recipes/firefox-native/test.html`: layout, canvas, SVG, `crypto.subtle`, a worker, a
+button, a text field, a new tab. On a two-core machine the page is there some 50 s after the start, most of it probably the
+browser compiling the program. A loop of a million steps takes 170 to 180 ms.
+
+Not done: sound (cubeb's OSS backend needs OSS 4), WebGL, WebRTC, WebAssembly in pages, js-ctypes callbacks, helper processes
+(`fork()` fails), and pages from a network have not been tried. Without a network the log is full of failed requests to Mozilla's servers.
+
+`patches/firefox/dev/` has the scripts of the development build, with that machine's paths.

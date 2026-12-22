@@ -24,3 +24,17 @@ pref("extensions.getAddons.cache.enabled", false);
 pref("extensions.systemAddon.update.enabled", false);
 pref("browser.safebrowsing.malware.enabled", false);
 pref("browser.safebrowsing.phishing.enabled", false);
+// Nothing to talk to without a network, and fork() is only there for programs linked for it.
+pref("network.captive-portal-service.enabled", false);
+pref("network.connectivity-service.enabled", false);
+pref("browser.region.network.url", "");
+pref("browser.region.update.enabled", false);
+pref("browser.topsites.contile.enabled", false);
+pref("browser.newtabpage.activity-stream.feeds.system.topstories", false);
+pref("browser.newtabpage.activity-stream.feeds.topsites", false);
+pref("browser.newtabpage.activity-stream.unifiedAds.tiles.enabled", false);
+pref("browser.backup.enabled", false);
+pref("messaging-system.rsexperimentloader.enabled", false);
+pref("services.settings.server", "data:,");
+pref("extensions.update.enabled", false);
+pref("geo.enabled", false);
