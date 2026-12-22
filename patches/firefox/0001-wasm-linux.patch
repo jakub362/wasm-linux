@@ -7,6 +7,24 @@ Firefox (SpiderMonkey for now) for Wasm Linux: docs/FIREFOX-NATIVE.md
 - printf macros for intptr_t, which is long on wasm32
 - vendored crates: libc like rust/patches; cc without the rules for another Wasm port of Linux (WALI)
 
+diff --git a/browser/app/nsBrowserApp.cpp b/browser/app/nsBrowserApp.cpp
+index 4c5982c056..5c6c60ae1c 100644
+--- a/browser/app/nsBrowserApp.cpp
++++ b/browser/app/nsBrowserApp.cpp
+@@ -335,7 +335,13 @@ static void ExpandFileDescriptorTable() {
+ }
+ #endif
+ 
++#ifdef __wasm__
++// Clang treats only main(argc, argv) as the program's main() there.
++int main(int argc, char* argv[]) {
++  char** envp = environ;
++#else
+ int main(int argc, char* argv[], char* envp[]) {
++#endif
+ #if defined(XP_UNIX)
+   ReserveDefaultFileDescriptors();
+ #endif
 diff --git a/build/moz.configure/flags.configure b/build/moz.configure/flags.configure
 index 4822831ac5..afcb91e1ba 100644
 --- a/build/moz.configure/flags.configure
@@ -135,17 +153,120 @@ index 4d3eaf7529..fb29fc595b 100644
    FFmpegLibWrapper::LinkResult res = sFFVPXLib.Link();
    FFMPEGP_LOG("Link result: {}", ToString(res).c_str());
    if (res == FFmpegLibWrapper::LinkResult::Success) {
+diff --git a/dom/media/platforms/ffmpeg/ffvpx/StaticSymbols.c b/dom/media/platforms/ffmpeg/ffvpx/StaticSymbols.c
+new file mode 100644
+index 0000000000..ff7c898bc7
+--- /dev/null
++++ b/dom/media/platforms/ffmpeg/ffvpx/StaticSymbols.c
+@@ -0,0 +1,96 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/* Wasm Linux: ffvpx is linked into the program instead of being loaded, this
++ * is where FFmpegLibWrapper finds its functions. */
++
++#include "libavcodec/avcodec.h"
++#include "libavutil/avutil.h"
++#include "libavutil/buffer.h"
++#include "libavutil/channel_layout.h"
++#include "libavutil/dict.h"
++#include "libavutil/frame.h"
++#include "libavutil/hwcontext.h"
++#include "libavutil/imgutils.h"
++#include "libavutil/log.h"
++#include "libavutil/mem.h"
++#include "libavutil/opt.h"
++#include "libavutil/pixdesc.h"
++#include "libavutil/samplefmt.h"
++#include "libavutil/tx.h"
++#include "prlink.h"
++
++#define F(name) {#name, (void (*)(void))name}
++
++const PRStaticLinkTable kFFVPXSymbols[] = {
++    F(av_buffer_create),
++    F(av_buffer_get_opaque),
++    F(av_buffer_ref),
++    F(av_buffer_unref),
++    F(av_channel_layout_copy),
++    F(av_channel_layout_default),
++    F(av_channel_layout_from_mask),
++    F(av_codec_is_decoder),
++    F(av_codec_is_encoder),
++    F(av_codec_iterate),
++    F(av_dict_free),
++    F(av_dict_set),
++    F(av_frame_alloc),
++    F(av_frame_clone),
++    F(av_frame_free),
++    F(av_frame_get_buffer),
++    F(av_frame_make_writable),
++    F(av_frame_unref),
++    F(av_freep),
++    F(av_get_pix_fmt_string),
++    F(av_get_sample_fmt_name),
++    F(av_hwdevice_ctx_alloc),
++    F(av_hwdevice_ctx_create_derived),
++    F(av_hwdevice_ctx_init),
++    F(av_hwdevice_get_hwframe_constraints),
++    F(av_hwdevice_get_type_name),
++    F(av_hwdevice_hwconfig_alloc),
++    F(av_hwframe_constraints_free),
++    F(av_hwframe_ctx_alloc),
++    F(av_hwframe_ctx_init),
++    F(av_hwframe_transfer_get_formats),
++    F(av_image_check_size),
++    F(av_image_get_buffer_size),
++    F(av_init_packet),
++    F(av_log_set_callback),
++    F(av_log_set_level),
++    F(av_malloc),
++    F(av_mallocz),
++    F(av_opt_set),
++    F(av_opt_set_double),
++    F(av_opt_set_int),
++    F(av_packet_alloc),
++    F(av_packet_free),
++    F(av_packet_unref),
++    F(av_parser_close),
++    F(av_parser_init),
++    F(av_parser_parse2),
++    F(av_strerror),
++    F(av_tx_init),
++    F(av_tx_uninit),
++    F(avcodec_align_dimensions),
++    F(avcodec_alloc_context3),
++    F(avcodec_default_get_buffer2),
++    F(avcodec_descriptor_get),
++    F(avcodec_find_decoder),
++    F(avcodec_find_decoder_by_name),
++    F(avcodec_find_encoder),
++    F(avcodec_find_encoder_by_name),
++    F(avcodec_flush_buffers),
++    F(avcodec_free_context),
++    F(avcodec_get_hw_config),
++    F(avcodec_get_name),
++    F(avcodec_open2),
++    F(avcodec_receive_frame),
++    F(avcodec_receive_packet),
++    F(avcodec_send_frame),
++    F(avcodec_send_packet),
++    F(avcodec_version),
++    {0, 0},
++};
 diff --git a/dom/media/platforms/ffmpeg/ffvpx/moz.build b/dom/media/platforms/ffmpeg/ffvpx/moz.build
-index 70b794e01a..00551518ed 100644
+index 70b794e01a..b7d2d99507 100644
 --- a/dom/media/platforms/ffmpeg/ffvpx/moz.build
 +++ b/dom/media/platforms/ffmpeg/ffvpx/moz.build
-@@ -38,6 +38,10 @@ if CONFIG["CC_TYPE"] == "gcc":
+@@ -38,6 +38,11 @@ if CONFIG["CC_TYPE"] == "gcc":
          "-Wno-attributes",
      ]
  
-+# Wasm Linux has no shared libraries: a table with the functions of ffvpx.
++# Wasm Linux has no shared libraries: a table with the functions of ffvpx. VALibWrapper is part of the code for the
++# system's FFmpeg, which is not built there.
 +if CONFIG["TARGET_CPU"] == "wasm32":
-+    SOURCES += ["StaticSymbols.c"]
++    SOURCES += ["../VALibWrapper.cpp", "StaticSymbols.c"]
 +
  DEFINES["FFVPX_VERSION"] = 46465650
  DEFINES["USING_MOZFFVPX"] = True
@@ -194,6 +315,20 @@ index 49864f7400..e1dbc2b77f 100644
  #define EVENT__SIZEOF_TIME_T 8
  #else
  #define EVENT__SIZEOF_TIME_T 4
+diff --git a/ipc/chromium/src/third_party/moz.build b/ipc/chromium/src/third_party/moz.build
+index fd83f2348f..198e396c01 100644
+--- a/ipc/chromium/src/third_party/moz.build
++++ b/ipc/chromium/src/third_party/moz.build
+@@ -55,7 +55,8 @@ if CONFIG["TARGET_KERNEL"] == "Linux":
+     UNIFIED_SOURCES += [
+         'libevent/epoll.c',
+     ]
+-    if CONFIG['OS_TARGET'] != 'Android':
++    # Wasm Linux: musl has these functions.
++    if CONFIG['OS_TARGET'] != 'Android' and CONFIG['TARGET_CPU'] != 'wasm32':
+         UNIFIED_SOURCES += [
+             'libevent/epoll_sub.c',
+         ]
 diff --git a/js/src/gc/Memory.cpp b/js/src/gc/Memory.cpp
 index 76dad23260..71f3bb6f78 100644
 --- a/js/src/gc/Memory.cpp
@@ -531,6 +666,19 @@ index 92258cde43..08293cc83b 100644
        'dependencies': [
          'pk11wrap_base',
          '<(DEPTH)/exports.gyp:nss_exports',
+diff --git a/security/nss/lib/softoken/fipstest.c b/security/nss/lib/softoken/fipstest.c
+index cd444f99b8..1005ac9eed 100644
+--- a/security/nss/lib/softoken/fipstest.c
++++ b/security/nss/lib/softoken/fipstest.c
+@@ -791,7 +791,7 @@ sftk_FIPSEntryOK(PRBool rerun)
+ #else
+ #include "pkcs11t.h"
+ CK_RV
+-sftk_FIPSEntryOK()
++sftk_FIPSEntryOK(PRBool rerun)
+ {
+     return CKR_DEVICE_ERROR;
+ }
 diff --git a/security/nss/lib/softoken/softoken.gyp b/security/nss/lib/softoken/softoken.gyp
 index 83413a0884..b3a4a9ada8 100644
 --- a/security/nss/lib/softoken/softoken.gyp
